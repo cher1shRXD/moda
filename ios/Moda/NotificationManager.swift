@@ -3,6 +3,10 @@ import UserNotifications
 
 @MainActor
 final class NotificationManager: ObservableObject {
+    struct ForegroundNotification: Equatable {
+        let id = UUID()
+    }
+
     enum RegistrationStatus: Equatable {
         case idle
         case requestingPermission
@@ -33,6 +37,7 @@ final class NotificationManager: ObservableObject {
 
     @Published var registrationStatus: RegistrationStatus = .idle
     @Published var deviceToken: String?
+    @Published var foregroundNotification: ForegroundNotification?
 
     private let tokenKey = "apnsDeviceToken"
     private let backend = BackendClient()
@@ -44,7 +49,26 @@ final class NotificationManager: ObservableObject {
         }
     }
 
+    func prepareRemoteNotifications() async {
+        // 시뮬레이터에서 화면을 확인할 때 권한 팝업이 가리지 않게 한다. (-ModaScreenshotMode YES)
+        if UserDefaults.standard.bool(forKey: "ModaScreenshotMode") { return }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+
+        switch settings.authorizationStatus {
+        case .notDetermined:
+            await requestAuthorizationAndRegister()
+        case .authorized, .provisional, .ephemeral:
+            registrationStatus = .registering
+            UIApplication.shared.registerForRemoteNotifications()
+        case .denied:
+            registrationStatus = .denied
+        @unknown default:
+            registrationStatus = .idle
+        }
+    }
+
     func requestAuthorizationAndRegister() async {
+        if UserDefaults.standard.bool(forKey: "ModaScreenshotMode") { return }
         registrationStatus = .requestingPermission
 
         do {
@@ -71,16 +95,32 @@ final class NotificationManager: ObservableObject {
         }
     }
 
+    func showForegroundNotification() {
+        foregroundNotification = ForegroundNotification()
+    }
+
     private func registerDeviceTokenWithServer(_ token: String) async {
         do {
-            #if DEBUG
-            let environment = "sandbox"
-            #else
-            let environment = "production"
-            #endif
-            _ = try await backend.registerDeviceToken(token, environment: environment)
+            _ = try await backend.registerDeviceToken(token, environment: apnsEnvironment)
         } catch {
             registrationStatus = .failed(error.localizedDescription)
         }
+    }
+
+    private var apnsEnvironment: String {
+        guard let profileURL = Bundle.main.url(
+            forResource: "embedded",
+            withExtension: "mobileprovision"
+        ),
+              let profileData = try? Data(contentsOf: profileURL)
+        else {
+            return "production"
+        }
+
+        let profile = String(decoding: profileData, as: UTF8.self)
+        return profile.range(
+            of: "<key>aps-environment</key>\\s*<string>development</string>",
+            options: .regularExpression
+        ) != nil ? "sandbox" : "production"
     }
 }

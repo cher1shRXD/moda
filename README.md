@@ -1,38 +1,40 @@
 # Moda
 
 Moda is a local-first iOS personal finance app built with SwiftUI.
+It assumes the connected account is the user's spending account, not their main payroll account.
 
 The product centers on one recurring question:
 
 > 오늘 얼마까지 써도 괜찮은가?
 
-## Current Scope
+## How the daily number works
 
-- SwiftUI iOS app
-- Local JSON persistence in Application Support
-- TypeScript server for atomic financial data storage
-- Savings goal setup
-- Today's available spending amount
-- Usage rate and remaining/over-spent state
-- Borrow/defer spending controls
-- Monthly spending calendar
-- Monthly spending graph and previous-month comparison
-- APNs registration flow on the client
+```
+오늘 하루 예산 = (실제 잔액 − 최소 잔액 − 목표 + 오늘 쓴 돈) ÷ 다음 입금일까지 남은 날
+```
 
-## Notes
+- The bank balance is the only source of truth. Nothing accumulates between days, so a wrong
+  number yesterday cannot carry into today.
+- There is no fixed month. The next payday is estimated from recurring large deposits
+  (similar amount, about a month apart). Weekend paydays shift to Friday. If the expected
+  day arrives without the deposit, the rest is split over two days instead of one.
+- Every deposit (salary, allowance, money moved from another account) is spendable right away.
+- Leftover money is not moved anywhere; it stays in the balance and raises the next days' budget.
+  Goals (a trip, a purchase) reserve part of the balance.
+- An outgoing transfer to your own name (`MODA_OWNER_NAME`) is not counted as today's spending.
+  Any withdrawal can be marked "지출 아님" from the day sheet.
+- Categories are for insight only and never feed the daily number.
 
 APNs is wired on the app side through notification permission requests, remote notification registration, and device token capture. Sending push notifications still requires an Apple Developer account, valid provisioning, and a server or provider that sends notifications to APNs.
 
 The backend intentionally stores only atomic data:
 
-- current account balance
-- minimum balance to keep unallocated
-- savings goals, including archived status (`used` or `released`)
-- income and expense transactions
+- current account balance and minimum balance
+- goals
+- incoming and outgoing transactions (with an optional `excluded` override)
 - APNs device tokens
-- daily budget baseline used by the app (`initialAllowance`, `adjustment`)
 
-The backend does not persist derived budget calculations, goal progress, monthly summaries, or spending advice. The only exception is a server-side transient calculation after bank polling so it can decide whether to send a push notification.
+The backend does not persist derived budget calculations; `/today` is recomputed from the balance on every request. The only exception is a server-side transient calculation after bank polling so it can decide whether to send a push notification.
 
 ## Server
 
@@ -63,16 +65,7 @@ Core endpoints:
 - `GET /balance`
 - `PUT /balance`
 - `PUT /balance/current`
-- `PUT /balance/minimum`
 - `GET /today`
-- `PUT /today`
-- `GET /goals`
-- `GET /goals?includeArchived=true`
-- `POST /goals`
-- `PATCH /goals/:id`
-- `POST /goals/:id/use`
-- `POST /goals/:id/release`
-- `DELETE /goals/:id`
 - `GET /transactions?from=...&to=...`
 - `GET /transactions/day/:yyyy-mm-dd`
 - `POST /transactions`
@@ -80,8 +73,8 @@ Core endpoints:
 - `DELETE /transactions/:id`
 - `POST /apns/device-tokens`
 - `POST /sync/bankapi`
-- `POST /notifications/budget/check`
-- `POST /notifications/budget/daily`
+- `POST /notifications/spending/check`
+- `POST /notifications/spending/daily`
 
 Bank API polling is disabled by default. To enable the server-side 5-minute polling loop, fill in the `MODA_BANKAPI_*` values and set `MODA_BANKAPI_SYNC_ENABLED=true`.
 
@@ -99,15 +92,11 @@ Account number, account password, and resident number are read from environment 
 After each Bank API polling run, the server compares the newly calculated available amount with the previous polling result. If it changed, APNs sends:
 
 - today's available amount
-- percentage used against today's budget
+- percentage used against today's spending amount
 
-The notification calculation uses only stored atomic data:
+The notification uses the same `/today` calculation as the app, plus the previous available amount from `notification_state`.
 
-- `daily_budget_state.initialAllowance + adjustment`
-- today's net spending from transactions (`expense - income`)
-- previous available amount from `notification_state`
-
-Separately, the server sends a daily budget summary every day at 07:30 KST. The daily summary includes today's available amount and the percentage used against today's budget. It stores only the sent date in `notification_state` to prevent duplicate sends for the same day.
+Separately, the server sends a daily summary every day at 08:00 KST: today's budget, why it changed since yesterday, and how many days are left until the next expected deposit. It stores only the sent date in `notification_state` to prevent duplicate sends for the same day.
 
 ## Build
 

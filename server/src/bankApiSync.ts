@@ -1,6 +1,6 @@
 import type { ServerConfig } from "./config.js";
 import type { ModaDatabase } from "./database.js";
-import type { CreateTransactionInput, TransactionKind } from "./types.js";
+import type { CreateTransactionInput, TransactionKind, TransactionRecord } from "./types.js";
 
 type BankApiSyncResult = {
   enabled: boolean;
@@ -39,7 +39,7 @@ export class BankApiSyncService {
   constructor(
     private readonly config: ServerConfig["bankApi"],
     private readonly database: ModaDatabase,
-    private readonly onPulled?: () => Promise<void>
+    private readonly onPulled?: (newTransactions: TransactionRecord[]) => Promise<void>
   ) {}
 
   start(): void {
@@ -107,24 +107,26 @@ export class BankApiSyncService {
       throw new Error(`bankapi sync failed: ${error}${message ? ` - ${message}` : ""}`);
     }
 
-    const transactions = normalizeTransactions(payload.transactions ?? []);
+    const ignoreBefore = cutoffDate(this.config.ignoreBefore);
+    const transactions = normalizeTransactions(payload.transactions ?? [])
+      .filter((transaction) => !ignoreBefore || transaction.date >= ignoreBefore);
 
-    for (const transaction of transactions) {
-      this.database.createTransaction(transaction);
-    }
+    const newTransactions = transactions
+      .map((transaction) => this.database.upsertTransaction(transaction))
+      .filter((result) => result.inserted)
+      .map((result) => result.transaction);
 
     const balance = normalizeBalance(payload.accountInfo?.balance);
     if (balance !== undefined) {
       this.database.updateBalance({ currentBalance: balance });
     }
-    this.database.recalculateDailyBudgetBaseline();
 
     this.database.setSyncCursor("bankapi:last_success", new Date().toISOString());
-    await this.onPulled?.();
+    await this.onPulled?.(newTransactions);
 
     return {
       enabled: true,
-      importedTransactions: transactions.length,
+      importedTransactions: newTransactions.length,
       balanceUpdated: balance !== undefined,
       from: startDate,
       to: endDate
@@ -163,7 +165,8 @@ function normalizeTransactions(rawTransactions: RawBankTransaction[]): CreateTra
       date,
       title,
       amount,
-      kind
+      kind,
+      bankApi: raw
     }];
   });
 }
@@ -234,6 +237,18 @@ function normalizeBalance(value: unknown): number | undefined {
   }
 
   return Math.trunc(value);
+}
+
+function cutoffDate(value: string | undefined): string | undefined {
+  if (!value) {
+    return undefined;
+  }
+
+  const timestamp = /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? Date.parse(`${value}T00:00:00+09:00`)
+    : Date.parse(value);
+
+  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : undefined;
 }
 
 function formatBankApiDate(date: Date): string {

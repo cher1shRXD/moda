@@ -68,6 +68,7 @@ export class ApnsClient {
     try {
       const body = JSON.stringify({
         aps: {
+          "content-available": 1,
           alert: {
             title: payload.title,
             body: payload.body

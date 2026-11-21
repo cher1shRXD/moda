@@ -7,8 +7,8 @@ export class DailyBudgetScheduler {
 
   constructor(
     private readonly budgetNotification: BudgetNotificationService,
-    private readonly hour = 7,
-    private readonly minute = 30
+    private readonly hour = 8,
+    private readonly minute = 0
   ) {}
 
   start(): void {

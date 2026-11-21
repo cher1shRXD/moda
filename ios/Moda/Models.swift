@@ -1,146 +1,189 @@
 import Foundation
 
 struct FinanceState: Codable, Equatable {
-    var goals: [SavingsGoal]
     var currentBalance: Int
-    var minimumBalance: Int
-    var today: DailyBudget
+    var today: TodayBudget
     var transactions: [Transaction]
-    var monthlySummaries: [MonthlySummary]
     var selectedMonth: Date
-
-    var activeGoals: [SavingsGoal] {
-        goals.filter { $0.status == .active }
-    }
+    var portfolio: Portfolio? = nil
+    var marketSimulation: MarketSimulation? = nil
 
     static var empty: FinanceState {
         let now = Date()
         let monthStart = Calendar.current.date(from: Calendar.current.dateComponents([.year, .month], from: now)) ?? now
 
-        return FinanceState(
-            goals: [],
-            currentBalance: 0,
-            minimumBalance: 0,
-            today: .empty,
-            transactions: [],
-            monthlySummaries: [],
-            selectedMonth: monthStart
-        )
+        return FinanceState(currentBalance: 0, today: .empty, transactions: [], selectedMonth: monthStart)
     }
 
-    enum CodingKeys: String, CodingKey {
-        case goal
-        case goals
-        case currentBalance
-        case minimumBalance
-        case today
-        case transactions
-        case monthlySummaries
-        case selectedMonth
-    }
-
-    init(goals: [SavingsGoal], currentBalance: Int, minimumBalance: Int, today: DailyBudget, transactions: [Transaction], monthlySummaries: [MonthlySummary], selectedMonth: Date) {
-        self.goals = goals
+    init(currentBalance: Int, today: TodayBudget, transactions: [Transaction], selectedMonth: Date) {
         self.currentBalance = currentBalance
-        self.minimumBalance = minimumBalance
         self.today = today
         self.transactions = transactions
-        self.monthlySummaries = monthlySummaries
         self.selectedMonth = selectedMonth
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        if let goals = try container.decodeIfPresent([SavingsGoal].self, forKey: .goals) {
-            self.goals = goals
-        } else if let goal = try container.decodeIfPresent(SavingsGoal.self, forKey: .goal) {
-            self.goals = [goal]
-        } else {
-            self.goals = []
+        currentBalance = (try? container.decodeIfPresent(Int.self, forKey: .currentBalance)) ?? 0
+        // 예전 버전의 캐시는 today 형식이 달라서 비워두고 서버에서 다시 받는다.
+        today = (try? container.decodeIfPresent(TodayBudget.self, forKey: .today)) ?? .empty
+        transactions = (try? container.decodeIfPresent([Transaction].self, forKey: .transactions)) ?? []
+        selectedMonth = (try? container.decodeIfPresent(Date.self, forKey: .selectedMonth)) ?? FinanceState.empty.selectedMonth
+        portfolio = try? container.decodeIfPresent(Portfolio.self, forKey: .portfolio)
+        marketSimulation = try? container.decodeIfPresent(MarketSimulation.self, forKey: .marketSimulation)
+    }
+}
+
+/// 서버가 계산한 오늘 예산. 앱은 계산하지 않고 보여주기만 한다.
+/// 오늘 하루 예산 = (이번 달 생활비 − 어제까지 쓴 돈) ÷ 남은 날
+struct TodayBudget: Codable, Equatable {
+    struct Month: Codable, Equatable, Identifiable {
+        var id: String { month }
+        var month: String
+        var budgetAmount: Int
+        var spentAmount: Int
+        var leftoverAmount: Int
+        var isCurrent: Bool
+
+        var shortTitle: String {
+            "\(Int(month.suffix(2)) ?? 0)월"
         }
-
-        currentBalance = try container.decodeIfPresent(Int.self, forKey: .currentBalance) ?? FinanceState.empty.currentBalance
-        minimumBalance = try container.decodeIfPresent(Int.self, forKey: .minimumBalance) ?? 0
-        today = try container.decodeIfPresent(DailyBudget.self, forKey: .today) ?? .empty
-        transactions = try container.decodeIfPresent([Transaction].self, forKey: .transactions) ?? []
-        monthlySummaries = try container.decodeIfPresent([MonthlySummary].self, forKey: .monthlySummaries) ?? []
-        selectedMonth = try container.decodeIfPresent(Date.self, forKey: .selectedMonth) ?? FinanceState.empty.selectedMonth
     }
 
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(goals, forKey: .goals)
-        try container.encode(currentBalance, forKey: .currentBalance)
-        try container.encode(minimumBalance, forKey: .minimumBalance)
-        try container.encode(today, forKey: .today)
-        try container.encode(transactions, forKey: .transactions)
-        try container.encode(monthlySummaries, forKey: .monthlySummaries)
-        try container.encode(selectedMonth, forKey: .selectedMonth)
-    }
-}
-
-struct SavingsGoal: Codable, Identifiable, Equatable {
-    enum Status: String, Codable {
-        case active
-        case used
-        case released
-    }
-
-    var id: UUID
-    var title: String
-    var targetAmount: Int
-    var dueDate: Date
-    var status: Status
-    var completedAt: Date?
-
-    init(id: UUID = UUID(), title: String, targetAmount: Int, dueDate: Date, status: Status = .active, completedAt: Date? = nil) {
-        self.id = id
-        self.title = title
-        self.targetAmount = targetAmount
-        self.dueDate = dueDate
-        self.status = status
-        self.completedAt = completedAt
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case title
-        case targetAmount
-        case dueDate
-        case status
-        case completedAt
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
-        title = try container.decode(String.self, forKey: .title)
-        targetAmount = try container.decode(Int.self, forKey: .targetAmount)
-        dueDate = try container.decode(Date.self, forKey: .dueDate)
-        status = try container.decodeIfPresent(Status.self, forKey: .status) ?? .active
-        completedAt = try container.decodeIfPresent(Date.self, forKey: .completedAt)
-    }
-}
-
-struct DailyBudget: Codable, Equatable {
-    var initialAllowance: Int
+    var isConfigured: Bool
+    var monthlyBudget: Int
+    var trackingStartAt: Date?
+    var month: String
+    var budgetAmount: Int
+    var addedAmount: Int
+    var spentThisMonth: Int
+    var remainingBudget: Int
+    var dailyAmount: Int
     var spentAmount: Int
-    var adjustment: Int
+    var availableAmount: Int
+    var overspentAmount: Int
+    var usagePercent: Int
+    var remainingDays: Int
+    var tomorrowDailyAmount: Int
+    var averageDailySpending: Int
+    var projectedLeftover: Int
+    var yesterdayDailyAmount: Int?
+    var changeSummary: String
+    var months: [Month]
 
-    static let empty = DailyBudget(initialAllowance: 0, spentAmount: 0, adjustment: 0)
+    static let empty = TodayBudget(
+        isConfigured: false,
+        monthlyBudget: 0,
+        trackingStartAt: nil,
+        month: "",
+        budgetAmount: 0,
+        addedAmount: 0,
+        spentThisMonth: 0,
+        remainingBudget: 0,
+        dailyAmount: 0,
+        spentAmount: 0,
+        availableAmount: 0,
+        overspentAmount: 0,
+        usagePercent: 100,
+        remainingDays: 1,
+        tomorrowDailyAmount: 0,
+        averageDailySpending: 0,
+        projectedLeftover: 0,
+        yesterdayDailyAmount: nil,
+        changeSummary: "계좌 흐름을 기다리고 있어요.",
+        months: []
+    )
 
-    var currentAllowance: Int {
-        max(initialAllowance + adjustment, 0)
+    var completedMonths: [Month] {
+        months.filter { !$0.isCurrent }
+    }
+}
+
+/// 보유 종목 브리핑. 하루 예산과는 따로 본다.
+struct Portfolio: Codable, Equatable {
+    struct Holding: Codable, Equatable, Identifiable {
+        var id: String { code }
+        var code: String
+        var name: String
+        var averagePrice: Double
+        var quantity: Int
+        var price: Int?
+        var dayChange: Int
+        var dayChangeRate: Double
+        var dayChangeAmount: Int
+        var costAmount: Double
+        var valueAmount: Double
+        var profitAmount: Double
+        var profitRate: Double
     }
 
-    var remainingAmount: Int {
-        currentAllowance - spentAmount
+    var holdings: [Holding]
+    var costAmount: Double
+    var valueAmount: Double
+    var profitAmount: Double
+    var profitRate: Double
+    var dayChangeAmount: Int
+    var dayChangeRate: Double
+    var tradedAt: Date?
+    var isMarketOpen: Bool
+    var quoteError: Bool
+}
+
+/// 종가 매수 → 다음 거래일 시가 매도 가상 매매 성적. 실제 주문은 하지 않는다.
+struct MarketSimulation: Codable, Equatable {
+    struct Pick: Codable, Equatable, Identifiable {
+        var id: String { code }
+        var code: String
+        var name: String
+        var status: String
+        var signalPrice: Double
+        var entryPrice: Double?
+        var exitPrice: Double?
+        var netReturn: Double?
+        var isLeveraged: Bool
+        var isInverse: Bool
+        var changeRate: Double
+        var reason: String?
+        var confidence: Double?
     }
 
-    var usage: Double {
-        guard currentAllowance > 0 else { return 1 }
-        return Double(spentAmount) / Double(currentAllowance)
+    struct StrategySummary: Codable, Equatable, Identifiable {
+        var id: String
+        var label: String
+        var description: String
+        var market: String
+        var tradeCount: Int
+        var dayCount: Int
+        var winRate: Double?
+        var averageNetReturn: Double?
+        var cumulativeNetReturn: Double?
+        var worstDay: Double?
+        var bestDay: Double?
+        var latestSignalDate: String?
+        var latestPicks: [Pick]
+        var latestPickCount: Int
+        var isAi: Bool?
+        var curve: [CurvePoint]?
     }
+
+    struct CurvePoint: Codable, Equatable {
+        var date: String
+        var cumulative: Double
+    }
+
+    struct AiState: Codable, Equatable, Identifiable {
+        var id: String { market }
+        var market: String
+        var enabled: Bool
+        var latestDate: String?
+        var marketView: String?
+        var skipReason: String?
+        var memoryVersion: Int
+        var memory: String?
+    }
+
+    var strategies: [StrategySummary]
+    var ai: [AiState]?
 }
 
 struct Transaction: Codable, Identifiable, Equatable {
@@ -149,20 +192,134 @@ struct Transaction: Codable, Identifiable, Equatable {
         case expense
     }
 
+    enum Flow: String, Codable, CaseIterable {
+        case daily
+        case variable
+        case livingExpense
+        case transfer
+        case other
+
+        var title: String {
+            switch self {
+            case .daily: return "일상 생활비"
+            case .variable: return "변수 지출"
+            case .livingExpense: return "생활비"
+            case .transfer: return "이체"
+            case .other: return "기타 입출금"
+            }
+        }
+    }
+
     var id: UUID
     var date: Date
     var title: String
     var amount: Int
     var kind: Kind
+    var flow: Flow?
+    var category: String?
+    /// nil이면 서버 자동 판단, true면 계산에서 빼기, false면 넣기
+    /// (출금: 쓴 돈에 포함할지 / 입금: 이번 달 생활비에 더할지)
+    var excluded: Bool?
+    /// 서버가 판단한 결과
+    var isCounted: Bool?
+    /// 자동으로 뺀 이유: owner(내 계좌로 보냄), refund(같은 금액 취소·환불)
+    var autoReason: String?
+    var bankApi: JSONValue?
+
+    var countsTowardBudget: Bool {
+        if let isCounted { return isCounted }
+        if let excluded { return !excluded }
+        return kind == .expense
+    }
+
+    var isSpending: Bool {
+        kind == .expense && countsTowardBudget
+    }
 }
 
-struct MonthlySummary: Codable, Identifiable, Equatable {
-    var id: Date { month }
-    var month: Date
-    var spentAmount: Int
-    var targetAmount: Int
+enum JSONValue: Codable, Equatable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case object([String: JSONValue])
+    case array([JSONValue])
+    case null
 
-    var amountToCut: Int {
-        max(spentAmount - targetAmount, 0)
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+
+        if container.decodeNil() {
+            self = .null
+        } else if let value = try? container.decode(Bool.self) {
+            self = .bool(value)
+        } else if let value = try? container.decode(Double.self) {
+            self = .number(value)
+        } else if let value = try? container.decode(String.self) {
+            self = .string(value)
+        } else if let value = try? container.decode([JSONValue].self) {
+            self = .array(value)
+        } else {
+            self = .object(try container.decode([String: JSONValue].self))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+
+        switch self {
+        case .string(let value):
+            try container.encode(value)
+        case .number(let value):
+            try container.encode(value)
+        case .bool(let value):
+            try container.encode(value)
+        case .object(let value):
+            try container.encode(value)
+        case .array(let value):
+            try container.encode(value)
+        case .null:
+            try container.encodeNil()
+        }
+    }
+
+    var objectValue: [String: JSONValue]? {
+        if case .object(let value) = self {
+            return value
+        }
+
+        return nil
+    }
+
+    var stringValue: String? {
+        if case .string(let value) = self {
+            return value
+        }
+
+        return nil
+    }
+
+    var numberValue: Double? {
+        if case .number(let value) = self {
+            return value
+        }
+
+        return nil
+    }
+}
+
+struct CategorySpendingSummary: Identifiable, Equatable {
+    let flow: Transaction.Flow?
+    let category: String
+    let amount: Int
+    let expenseAmount: Int
+    let incomeAmount: Int
+    let transactions: [Transaction]
+    let averageAmount: Int?
+    let share: Double
+
+    var id: String { "\(flow?.rawValue ?? "unclassified"):\(category)" }
+
+    var differenceFromAverage: Int? {
+        averageAmount.map { amount - $0 }
     }
 }

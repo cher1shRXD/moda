@@ -3,25 +3,72 @@ import { ModaDatabase } from "./database.js";
 import { buildApp } from "./app.js";
 import { BankApiSyncService } from "./bankApiSync.js";
 import { ApnsClient } from "./apns.js";
-import { BudgetNotificationService } from "./budgetNotification.js";
+import { BudgetNotificationService, type TestBudgetChangedScenario } from "./budgetNotification.js";
 import { DailyBudgetScheduler } from "./dailyBudgetScheduler.js";
+import { CodexCategorizationService } from "./codexCategorization.js";
+import { CodexCategorizationScheduler } from "./codexCategorizationScheduler.js";
+import { PortfolioBriefingScheduler, PortfolioService } from "./portfolio.js";
+import { MarketScheduler, MarketStore, SimulationService } from "./market/simulation.js";
+import { AiTrader } from "./market/aiTrader.js";
 
 const config = loadConfig();
-const database = new ModaDatabase(config.databasePath);
+const database = new ModaDatabase(config.databasePath, { ownerName: config.ownerName });
 const apnsClient = new ApnsClient(config.apns);
-const budgetNotification = new BudgetNotificationService(database, apnsClient);
-const dailyBudgetScheduler = new DailyBudgetScheduler(budgetNotification);
+const spendingNotification = new BudgetNotificationService(database, apnsClient);
+const dailySpendingScheduler = new DailyBudgetScheduler(spendingNotification);
+const categorization = new CodexCategorizationService(config.categorization, database);
+const categorizationScheduler = new CodexCategorizationScheduler(
+  categorization,
+  config.categorization.dailyHour,
+  config.categorization.dailyMinute
+);
 const bankApiSync = new BankApiSyncService(config.bankApi, database, async () => {
-  await budgetNotification.checkAndNotify();
+  await spendingNotification.checkAndNotify();
 });
-const app = buildApp({ config, database });
+const portfolio = new PortfolioService(database, apnsClient);
+const portfolioScheduler = new PortfolioBriefingScheduler(portfolio);
+const marketStore = new MarketStore(config.marketDatabasePath);
+const simulation = new SimulationService(marketStore);
+simulation.attachAi(new AiTrader(marketStore, {
+  enabled: config.aiTraderEnabled,
+  codexCommand: config.categorization.codexCommand,
+  codexModel: config.categorization.codexModel
+}));
+const marketScheduler = new MarketScheduler(simulation);
+const app = buildApp({ config, database, categorization, portfolio });
+
+// 종가 매수 → 다음 거래일 시가 매도 가상 매매 (봇용 데이터 수집)
+app.get("/market/summary", async () => simulation.summary());
+app.get("/market/trades", async (request) => {
+  const query = request.query as { strategy?: string; status?: string; limit?: string };
+  return marketStore.trades({
+    strategy: query.strategy,
+    status: query.status as "pending" | "open" | "closed" | "void" | undefined,
+    limit: query.limit ? Number(query.limit) : 500
+  });
+});
+app.post("/market/jobs/:id", async (request) => {
+  const params = request.params as { id: string };
+  const body = request.body as { date?: unknown } | undefined;
+  if (params.id === "backfill_kr" || params.id === "backfill_us") {
+    return { status: "ok", detail: await simulation.backfill(params.id === "backfill_kr" ? "KR" : "US") };
+  }
+  return simulation.runJob(params.id, typeof body?.date === "string" ? body.date : undefined);
+});
 
 app.post("/sync/bankapi", async () => bankApiSync.pullOnce());
-app.post("/notifications/budget/check", async () => budgetNotification.checkAndNotify());
-app.post("/notifications/budget/daily", async () => budgetNotification.sendDailySummary());
+app.post("/notifications/spending/check", async () => spendingNotification.checkAndNotify());
+app.post("/notifications/spending/daily", async () => spendingNotification.sendDailySummary());
+app.post("/notifications/budget/check", async () => spendingNotification.checkAndNotify());
+app.post("/notifications/budget/daily", async () => spendingNotification.sendDailySummary());
+app.post("/notifications/portfolio/daily", async (request) => {
+  const body = request.body as { force?: unknown } | undefined;
+  return portfolio.sendDailyBriefing({ force: body?.force === true });
+});
 app.post("/notifications/test", async (request, reply) => {
-  const body = request.body as { kind?: unknown } | undefined;
+  const body = request.body as { kind?: unknown; scenario?: unknown } | undefined;
   const kind = body?.kind;
+  const scenario = body?.scenario;
 
   if (kind !== "budgetChanged" && kind !== "daily") {
     return reply.code(400).send({
@@ -30,15 +77,33 @@ app.post("/notifications/test", async (request, reply) => {
     });
   }
 
-  return budgetNotification.sendTestNotification(kind);
+  if (scenario !== undefined && !isTestBudgetChangedScenario(scenario)) {
+    return reply.code(400).send({
+      error: "Bad Request",
+      message: "scenario must be expenseOnly, incomeOnly, expenseGreater, or incomeGreater."
+    });
+  }
+
+  return spendingNotification.sendTestNotification(kind, scenario);
 });
 
 bankApiSync.start();
-dailyBudgetScheduler.start();
+dailySpendingScheduler.start();
+portfolioScheduler.start();
+if (config.marketSimulationEnabled) {
+  marketScheduler.start();
+}
+if (config.categorization.enabled) {
+  categorizationScheduler.start();
+}
 
 const shutdown = async () => {
   bankApiSync.stop();
-  dailyBudgetScheduler.stop();
+  dailySpendingScheduler.stop();
+  portfolioScheduler.stop();
+  marketScheduler.stop();
+  marketStore.close();
+  categorizationScheduler.stop();
   await app.close();
   database.close();
 };
@@ -55,3 +120,10 @@ await app.listen({
   host: config.host,
   port: config.port
 });
+
+function isTestBudgetChangedScenario(value: unknown): value is TestBudgetChangedScenario {
+  return value === "expenseOnly" ||
+    value === "incomeOnly" ||
+    value === "expenseGreater" ||
+    value === "incomeGreater";
+}

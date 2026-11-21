@@ -1,17 +1,18 @@
 import type { ApnsClient } from "./apns.js";
 import type { ModaDatabase } from "./database.js";
-import type { DailyBudgetSnapshot, TransactionRecord } from "./types.js";
+import type { TodaySnapshot, TransactionRecord } from "./types.js";
 
 type NotificationCheckResult = {
   changed: boolean;
   previousAvailableAmount?: number;
-  current: DailyBudgetSnapshot;
+  current: TodaySnapshot;
   sent: number;
   skipped: number;
   failures: Array<{ token: string; reason?: string; status?: number }>;
 };
 
 export type TestNotificationKind = "budgetChanged" | "daily";
+export type TestBudgetChangedScenario = "expenseOnly" | "incomeOnly" | "expenseGreater" | "incomeGreater";
 
 type NotificationSendSummary = {
   sent: number;
@@ -26,7 +27,8 @@ type NotificationPayload = {
 };
 
 const LAST_AVAILABLE_AMOUNT_KEY = "budget:last_available_amount";
-const LAST_CHANGE_AT_KEY = "budget:last_change_at";
+const LAST_POLL_AT_KEY = "budget:last_poll_at";
+const LAST_NOTIFICATION_DATE_KEY = "budget:last_notification_date";
 const DAILY_SUMMARY_SENT_DATE_KEY = "budget:daily_summary_sent_date";
 
 export class BudgetNotificationService {
@@ -35,16 +37,17 @@ export class BudgetNotificationService {
     private readonly apnsClient: ApnsClient
   ) {}
 
-  async checkAndNotify(): Promise<NotificationCheckResult> {
+  async checkAndNotify(newTransactions?: TransactionRecord[]): Promise<NotificationCheckResult> {
+    const polledAt = new Date().toISOString();
     const current = this.snapshot();
     const previousText = this.database.getNotificationState(LAST_AVAILABLE_AMOUNT_KEY);
     const previousAvailableAmount = previousText === undefined ? undefined : Number(previousText);
-    const previousChangeAt = this.database.getNotificationState(LAST_CHANGE_AT_KEY);
-    const latestChangeAt = this.latestTransactionChangeAt() ?? new Date().toISOString();
+    const previousPollAt = this.database.getNotificationState(LAST_POLL_AT_KEY);
+    const today = kstDateKey(new Date());
+    const previousDate = this.database.getNotificationState(LAST_NOTIFICATION_DATE_KEY);
 
-    if (previousAvailableAmount === undefined || previousAvailableAmount === current.availableAmount) {
-      this.database.setNotificationState(LAST_AVAILABLE_AMOUNT_KEY, String(current.availableAmount));
-      this.database.setNotificationState(LAST_CHANGE_AT_KEY, latestChangeAt);
+    if (previousDate !== today) {
+      this.savePollState(current.availableAmount, polledAt, today);
       return {
         changed: false,
         previousAvailableAmount,
@@ -55,17 +58,34 @@ export class BudgetNotificationService {
       };
     }
 
-    const recentSpending = this.recentSpending(previousChangeAt, latestChangeAt, previousAvailableAmount, current);
+    const recentTransactions = newTransactions ?? this.transactionsSince(previousPollAt, polledAt);
+
+    if (recentTransactions.length === 0) {
+      this.savePollState(current.availableAmount, polledAt, today);
+      return {
+        changed: false,
+        previousAvailableAmount,
+        current,
+        sent: 0,
+        skipped: 0,
+        failures: []
+      };
+    }
+
+    const recentFlow = flowFromTransactions(recentTransactions, previousPollAt, polledAt);
+    const budgetChanged = previousAvailableAmount !== undefined && previousAvailableAmount !== current.availableAmount;
     const payload = {
-      title: `지난 ${recentSpending.minutes}분간 ${won(recentSpending.amount)}을 사용했어요.`,
-      body: `오늘 예산이 이제 ${won(current.availableAmount)} 남았어요.`,
+      title: recentFlowTitle(recentFlow.minutes, recentFlow.spentAmount, recentFlow.incomeAmount),
+      body: budgetChanged ? `이 흐름을 유지하려면 오늘 ${won(current.availableAmount)} 사용할 수 있어요.` : "",
       data: {
         kind: "budget_changed",
-        minutes: recentSpending.minutes,
-        spentAmount: recentSpending.amount,
+        minutes: recentFlow.minutes,
+        netSpentAmount: recentFlow.spentAmount - recentFlow.incomeAmount,
+        spentAmount: recentFlow.spentAmount,
+        incomeAmount: recentFlow.incomeAmount,
         availableAmount: current.availableAmount,
         overspentAmount: current.overspentAmount,
-        currentAllowance: current.currentAllowance,
+        dailyAmount: current.dailyAmount,
         totalSpentAmount: current.spentAmount,
         usagePercent: current.usagePercent
       }
@@ -74,8 +94,7 @@ export class BudgetNotificationService {
     const results = await Promise.all(
       this.database.listDeviceTokens().map((token) => this.apnsClient.send(token, payload))
     );
-    this.database.setNotificationState(LAST_AVAILABLE_AMOUNT_KEY, String(current.availableAmount));
-    this.database.setNotificationState(LAST_CHANGE_AT_KEY, latestChangeAt);
+    this.savePollState(current.availableAmount, polledAt, today);
 
     return {
       changed: true,
@@ -111,16 +130,18 @@ export class BudgetNotificationService {
     }
 
     const payload = {
-      title: "오늘 사용 가능한 예산을 계산 했어요",
-      body: `오늘 예산은 총 ${won(current.currentAllowance)}이에요. 현재 ${current.usagePercent}% 사용했어요.`,
+      title: dailySummaryTitle(current),
+      body: dailySummaryBody(current),
       data: {
         kind: "daily_budget_summary",
         date,
         availableAmount: current.availableAmount,
         overspentAmount: current.overspentAmount,
-        currentAllowance: current.currentAllowance,
+        dailyAmount: current.dailyAmount,
         spentAmount: current.spentAmount,
-        usagePercent: current.usagePercent
+        usagePercent: current.usagePercent,
+        remainingDays: current.remainingDays,
+        remainingBudget: current.remainingBudget
       }
     };
 
@@ -129,8 +150,7 @@ export class BudgetNotificationService {
     );
 
     this.database.setNotificationState(DAILY_SUMMARY_SENT_DATE_KEY, date);
-    this.database.setNotificationState(LAST_AVAILABLE_AMOUNT_KEY, String(current.availableAmount));
-    this.database.setNotificationState(LAST_CHANGE_AT_KEY, this.latestTransactionChangeAt() ?? new Date().toISOString());
+    this.saveBudgetState(current.availableAmount, date);
 
     return {
       alreadySent: false,
@@ -149,42 +169,48 @@ export class BudgetNotificationService {
     };
   }
 
-  async sendTestNotification(kind: TestNotificationKind): Promise<NotificationSendSummary & {
+  async sendTestNotification(kind: TestNotificationKind, scenario?: TestBudgetChangedScenario): Promise<NotificationSendSummary & {
     kind: TestNotificationKind;
-    current: DailyBudgetSnapshot;
+    current: TodaySnapshot;
     tokenCount: number;
   }> {
     const current = this.snapshot();
     const tokenCount = this.database.listDeviceTokens().length;
-    const latestChangeAt = this.latestTransactionChangeAt() ?? new Date().toISOString();
-    const previousChangeAt = this.database.getNotificationState(LAST_CHANGE_AT_KEY);
-    const recentSpending = this.recentSpending(previousChangeAt, latestChangeAt, undefined, current);
+    const polledAt = new Date().toISOString();
+    const previousPollAt = this.database.getNotificationState(LAST_POLL_AT_KEY);
+    const recentFlow = scenario === undefined
+      ? this.recentFlow(previousPollAt, polledAt)
+      : testRecentFlow(scenario);
     const payload: NotificationPayload = kind === "budgetChanged"
       ? {
-          title: `지난 ${recentSpending.minutes}분간 ${won(recentSpending.amount)}을 사용했어요.`,
-          body: `오늘 예산이 이제 ${won(current.availableAmount)} 남았어요.`,
+          title: recentFlowTitle(recentFlow.minutes, recentFlow.spentAmount, recentFlow.incomeAmount),
+          body: `이 흐름을 유지하려면 오늘 ${won(current.availableAmount)} 사용할 수 있어요.`,
           data: {
             kind: "budget_changed_test",
-            minutes: recentSpending.minutes,
-            spentAmount: recentSpending.amount,
+            minutes: recentFlow.minutes,
+            netSpentAmount: recentFlow.spentAmount - recentFlow.incomeAmount,
+            spentAmount: recentFlow.spentAmount,
+            incomeAmount: recentFlow.incomeAmount,
             availableAmount: current.availableAmount,
             overspentAmount: current.overspentAmount,
-            currentAllowance: current.currentAllowance,
+            dailyAmount: current.dailyAmount,
             totalSpentAmount: current.spentAmount,
             usagePercent: current.usagePercent
           }
         }
       : {
-          title: "오늘 사용 가능한 예산을 계산 했어요",
-          body: `오늘 예산은 총 ${won(current.currentAllowance)}이에요. 현재 ${current.usagePercent}% 사용했어요.`,
+          title: dailySummaryTitle(current),
+          body: dailySummaryBody(current),
           data: {
             kind: "daily_budget_summary_test",
             date: kstDateKey(new Date()),
             availableAmount: current.availableAmount,
             overspentAmount: current.overspentAmount,
-            currentAllowance: current.currentAllowance,
+            dailyAmount: current.dailyAmount,
             spentAmount: current.spentAmount,
-            usagePercent: current.usagePercent
+            usagePercent: current.usagePercent,
+            remainingDays: current.remainingDays,
+            remainingBudget: current.remainingBudget
           }
         };
 
@@ -198,54 +224,38 @@ export class BudgetNotificationService {
     };
   }
 
-  private snapshot(): DailyBudgetSnapshot {
-    return this.database.getDailyBudgetSnapshot();
+  private snapshot(): TodaySnapshot {
+    return this.database.getToday();
   }
 
-  private todayTransactions(): TransactionRecord[] {
-    const { start, end } = todayRangeKst();
-    return this.database.listTransactions({
-      from: start.toISOString(),
-      to: end.toISOString()
+  private recentFlow(
+    previousPollAt: string | undefined,
+    polledAt: string
+  ): { minutes: number; spentAmount: number; incomeAmount: number } {
+    return flowFromTransactions(this.transactionsSince(previousPollAt, polledAt), previousPollAt, polledAt);
+  }
+
+  private transactionsSince(previousPollAt: string | undefined, polledAt: string): TransactionRecord[] {
+    const polledTime = Date.parse(polledAt);
+    const previousTime = previousPollAt ? Date.parse(previousPollAt) : polledTime;
+    const validPreviousTime = Number.isFinite(previousTime) ? previousTime : polledTime;
+    const validPolledTime = Number.isFinite(polledTime) ? polledTime : validPreviousTime;
+
+    return this.database.listTransactions({}).filter((transaction) => {
+      const createdAt = Date.parse(transaction.createdAt);
+      return Number.isFinite(createdAt) && createdAt > validPreviousTime && createdAt <= validPolledTime;
     });
   }
 
-  private latestTransactionChangeAt(): string | undefined {
-    return this.todayTransactions()
-      .map((transaction) => transaction.updatedAt || transaction.createdAt)
-      .sort()
-      .at(-1);
+  private savePollState(availableAmount: number, polledAt: string, date: string): void {
+    this.database.setNotificationState(LAST_AVAILABLE_AMOUNT_KEY, String(availableAmount));
+    this.database.setNotificationState(LAST_POLL_AT_KEY, polledAt);
+    this.database.setNotificationState(LAST_NOTIFICATION_DATE_KEY, date);
   }
 
-  private recentSpending(
-    previousChangeAt: string | undefined,
-    latestChangeAt: string,
-    previousAvailableAmount: number | undefined,
-    current: DailyBudgetSnapshot
-  ): { minutes: number; amount: number } {
-    const latestTime = Date.parse(latestChangeAt);
-    const previousTime = previousChangeAt ? Date.parse(previousChangeAt) : latestTime;
-    const validPreviousTime = Number.isFinite(previousTime) ? previousTime : latestTime;
-    const validLatestTime = Number.isFinite(latestTime) ? latestTime : validPreviousTime;
-    const minutes = Math.max(1, Math.ceil((validLatestTime - validPreviousTime) / 60_000));
-    const amount = this.todayTransactions()
-      .filter((transaction) => {
-        const changedAt = Date.parse(transaction.updatedAt || transaction.createdAt);
-        return transaction.kind === "expense" &&
-          Number.isFinite(changedAt) &&
-          changedAt > validPreviousTime &&
-          changedAt <= validLatestTime;
-      })
-      .reduce((total, transaction) => total + transaction.amount, 0);
-
-    if (amount > 0) {
-      return { minutes, amount };
-    }
-
-    const fallbackAmount = previousAvailableAmount === undefined
-      ? 0
-      : Math.max(previousAvailableAmount - current.availableAmount, 0);
-    return { minutes, amount: fallbackAmount };
+  private saveBudgetState(availableAmount: number, date: string): void {
+    this.database.setNotificationState(LAST_AVAILABLE_AMOUNT_KEY, String(availableAmount));
+    this.database.setNotificationState(LAST_NOTIFICATION_DATE_KEY, date);
   }
 
   private async sendToAll(payload: NotificationPayload): Promise<NotificationSendSummary> {
@@ -276,18 +286,74 @@ export function kstDateKey(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
-function todayRangeKst(): { start: Date; end: Date } {
-  const now = new Date();
-  const kst = new Date(now.getTime() + 9 * 60 * 60 * 1000);
-  const year = kst.getUTCFullYear();
-  const month = kst.getUTCMonth();
-  const day = kst.getUTCDate();
-  const start = new Date(Date.UTC(year, month, day) - 9 * 60 * 60 * 1000);
-  const end = new Date(start.getTime() + 24 * 60 * 60 * 1000 - 1);
+function dailySummaryTitle(current: TodaySnapshot): string {
+  return `오늘은 ${won(current.dailyAmount)}까지 써도 괜찮아요`;
+}
 
-  return { start, end };
+function dailySummaryBody(current: TodaySnapshot): string {
+  const remaining = current.remainingBudget >= 0
+    ? `이번 달 생활비가 ${won(current.remainingBudget)} 남았어요.`
+    : `이번 달 생활비를 ${won(-current.remainingBudget)} 넘겼어요.`;
+  return `${current.changeSummary} ${remaining}`;
 }
 
 function won(amount: number): string {
-  return `${amount.toLocaleString("ko-KR")}원`;
+  return `${Math.max(Math.round(amount), 0).toLocaleString("ko-KR")}원`;
+}
+
+function recentFlowTitle(minutes: number, spentAmount: number, incomeAmount: number): string {
+  if (spentAmount > 0 && incomeAmount > 0) {
+    if (spentAmount > incomeAmount) {
+      return `지난 ${minutes}분간 ${won(spentAmount)} 사용했고 ${won(incomeAmount)} 입금되어 총 ${won(spentAmount - incomeAmount)} 사용됐어요.`;
+    }
+
+    if (incomeAmount > spentAmount) {
+      return `지난 ${minutes}분간 ${won(spentAmount)} 사용했고 ${won(incomeAmount)} 입금되어 입금된 금액 중 ${won(incomeAmount - spentAmount)} 남았어요.`;
+    }
+
+    return `지난 ${minutes}분간 ${won(spentAmount)} 사용했고 ${won(incomeAmount)} 입금되어 서로 상쇄됐어요.`;
+  }
+
+  if (spentAmount > 0) {
+    return `지난 ${minutes}분간 ${won(spentAmount)} 사용했어요.`;
+  }
+
+  if (incomeAmount > 0) {
+    return `지난 ${minutes}분간 ${won(incomeAmount)} 입금됐어요.`;
+  }
+
+  return `지난 ${minutes}분간 사용한 돈은 없어요.`;
+}
+
+function flowFromTransactions(
+  transactions: TransactionRecord[],
+  previousPollAt: string | undefined,
+  polledAt: string
+): { minutes: number; spentAmount: number; incomeAmount: number } {
+  const polledTime = Date.parse(polledAt);
+  const previousTime = previousPollAt ? Date.parse(previousPollAt) : polledTime;
+  const validPreviousTime = Number.isFinite(previousTime) ? previousTime : polledTime;
+  const validPolledTime = Number.isFinite(polledTime) ? polledTime : validPreviousTime;
+  const minutes = Math.max(1, Math.ceil((validPolledTime - validPreviousTime) / 60_000));
+  const spentAmount = transactions
+    .filter((transaction) => transaction.kind === "expense")
+    .reduce((total, transaction) => total + transaction.amount, 0);
+  const incomeAmount = transactions
+    .filter((transaction) => transaction.kind === "income")
+    .reduce((total, transaction) => total + transaction.amount, 0);
+
+  return { minutes, spentAmount, incomeAmount };
+}
+
+function testRecentFlow(scenario: TestBudgetChangedScenario): { minutes: number; spentAmount: number; incomeAmount: number } {
+  switch (scenario) {
+  case "expenseOnly":
+    return { minutes: 5, spentAmount: 12_900, incomeAmount: 0 };
+  case "incomeOnly":
+    return { minutes: 5, spentAmount: 0, incomeAmount: 30_000 };
+  case "expenseGreater":
+    return { minutes: 5, spentAmount: 43_000, incomeAmount: 20_000 };
+  case "incomeGreater":
+    return { minutes: 5, spentAmount: 12_000, incomeAmount: 50_000 };
+  }
 }

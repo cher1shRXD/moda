@@ -2,14 +2,18 @@ import Fastify from "fastify";
 import { registerApiKeyAuth } from "./auth.js";
 import { registerRoutes } from "./routes.js";
 import type { ServerConfig } from "./config.js";
+import type { CodexCategorizationService } from "./codexCategorization.js";
 import type { ModaDatabase } from "./database.js";
+import type { PortfolioService } from "./portfolio.js";
 
 type BuildAppOptions = {
   config: ServerConfig;
   database: ModaDatabase;
+  categorization?: CodexCategorizationService;
+  portfolio?: PortfolioService;
 };
 
-export function buildApp({ config, database }: BuildAppOptions) {
+export function buildApp({ config, database, categorization, portfolio }: BuildAppOptions) {
   const app = Fastify({
     logger: true
   });
@@ -24,7 +28,7 @@ export function buildApp({ config, database }: BuildAppOptions) {
   });
 
   registerApiKeyAuth(app, config.apiKey);
-  registerRoutes(app, { database });
+  registerRoutes(app, { database, categorization, portfolio });
 
   return app;
 }

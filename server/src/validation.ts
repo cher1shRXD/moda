@@ -3,6 +3,7 @@ import type {
   CreateGoalInput,
   CreateTransactionInput,
   TransactionKind,
+  TransactionFlow,
   UpdateGoalInput,
   UpdateTransactionInput
 } from "./types.js";
@@ -91,6 +92,14 @@ export function parseTransactionKind(value: unknown): TransactionKind {
   throw new Error("kind must be income or expense.");
 }
 
+export function parseTransactionFlow(value: unknown): TransactionFlow {
+  if (value === "daily" || value === "variable" || value === "livingExpense" || value === "transfer" || value === "other") {
+    return value;
+  }
+
+  throw new Error("flow must be daily, variable, livingExpense, transfer, or other.");
+}
+
 export function parseCreateGoal(value: unknown): CreateGoalInput {
   const body = asObject(value);
   return {
@@ -122,7 +131,15 @@ export function parseCreateTransaction(value: unknown): CreateTransactionInput {
     date: parseIsoDate(body.date, "date"),
     title: parseString(body.title, "title"),
     amount: parseInteger(body.amount, "amount"),
-    kind: parseTransactionKind(body.kind)
+    kind: parseTransactionKind(body.kind),
+    flow: body.flow === undefined || body.flow === null ? null : parseTransactionFlow(body.flow),
+    category: body.category === undefined || body.category === null
+      ? null
+      : parseString(body.category, "category"),
+    excluded: parseOptionalExcluded(body.excluded) ?? null,
+    bankApi: body.bankApi === undefined || body.bankApi === null
+      ? null
+      : asObject(body.bankApi)
   };
 }
 
@@ -136,6 +153,32 @@ export function parseUpdateTransaction(value: unknown): UpdateTransactionInput {
     date: parseOptionalIsoDate(body.date, "date"),
     title: parseOptionalString(body.title, "title"),
     amount: parseOptionalInteger(body.amount, "amount"),
-    kind: body.kind === undefined ? undefined : parseTransactionKind(body.kind)
+    kind: body.kind === undefined ? undefined : parseTransactionKind(body.kind),
+    flow: body.flow === undefined
+      ? undefined
+      : body.flow === null
+        ? null
+        : parseTransactionFlow(body.flow),
+    category: body.category === undefined
+      ? undefined
+      : body.category === null
+        ? null
+        : parseString(body.category, "category"),
+    excluded: parseOptionalExcluded(body.excluded),
+    bankApi: body.bankApi === undefined
+      ? undefined
+      : body.bankApi === null
+        ? null
+        : asObject(body.bankApi)
   };
+}
+
+function parseOptionalExcluded(value: unknown): boolean | null | undefined {
+  if (value === undefined || value === null) {
+    return value;
+  }
+  if (typeof value !== "boolean") {
+    throw new Error("excluded must be a boolean or null.");
+  }
+  return value;
 }

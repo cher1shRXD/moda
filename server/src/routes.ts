@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
+import type { CodexCategorizationService } from "./codexCategorization.js";
 import type { ModaDatabase } from "./database.js";
+import type { PortfolioService } from "./portfolio.js";
 import {
   asObject,
   assertUuid,
@@ -17,6 +19,8 @@ import {
 
 type RouteDeps = {
   database: ModaDatabase;
+  categorization?: CodexCategorizationService;
+  portfolio?: PortfolioService;
 };
 
 type IdParams = {
@@ -24,7 +28,7 @@ type IdParams = {
 };
 
 export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
-  const { database } = deps;
+  const { database, categorization, portfolio } = deps;
 
   app.get("/health", async () => ({
     ok: true
@@ -32,13 +36,12 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   app.get("/snapshot", async (request) => {
     const query = request.query as { from?: string; to?: string };
-    database.recalculateDailyBudgetBaseline();
 
     return {
       balance: database.getBalance(),
-      today: database.getDailyBudgetSnapshot(),
-      goals: database.listGoals(),
-      transactions: database.listTransactions({
+      settings: database.getBudgetSettings(),
+      today: database.getToday(),
+      transactions: database.listTransactionsWithCounting({
         from: query.from ? parseIsoDate(query.from, "from") : undefined,
         to: query.to ? parseIsoDate(query.to, "to") : undefined
       })
@@ -57,7 +60,6 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         ? undefined
         : parseInteger(body.minimumBalance, "minimumBalance")
     });
-    database.recalculateDailyBudgetBaseline();
     return balance;
   });
 
@@ -66,7 +68,6 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const balance = database.updateBalance({
       currentBalance: parseInteger(body.currentBalance, "currentBalance")
     });
-    database.recalculateDailyBudgetBaseline();
     return balance;
   });
 
@@ -75,27 +76,58 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const balance = database.updateBalance({
       minimumBalance: parseInteger(body.minimumBalance, "minimumBalance")
     });
-    database.recalculateDailyBudgetBaseline();
     return balance;
   });
 
-  app.get("/today", async () => database.getDailyBudgetSnapshot());
+  app.get("/today", async () => database.getToday());
 
-  app.put("/today", async (request) => {
+  app.get("/settings", async () => database.getBudgetSettings());
+
+  app.get("/portfolio", async (_request, reply) => {
+    if (!portfolio) {
+      return reply.code(503).send({ error: "Service Unavailable", message: "Portfolio is not configured." });
+    }
+    return portfolio.getPortfolio();
+  });
+
+  // 보유 종목 목록을 통째로 바꾼다. [{ code, name, averagePrice, quantity }]
+  app.put("/portfolio/holdings", async (request) => {
     const body = asObject(request.body);
-    database.updateDailyBudget({
-      monthlyAllowance: body.monthlyAllowance === undefined
-        ? undefined
-        : parseInteger(body.monthlyAllowance, "monthlyAllowance"),
-      initialAllowance: body.initialAllowance === undefined
-        ? undefined
-        : parseInteger(body.initialAllowance, "initialAllowance"),
-      adjustment: body.adjustment === undefined
-        ? undefined
-        : parseSignedInteger(body.adjustment, "adjustment")
+    if (!Array.isArray(body.holdings)) {
+      throw new Error("holdings must be an array.");
+    }
+    return database.replaceHoldings(body.holdings.map((value, index) => {
+      const holding = asObject(value);
+      const code = parseString(holding.code, `holdings[${index}].code`);
+      if (!/^[0-9A-Z]{6}$/.test(code)) {
+        throw new Error(`holdings[${index}].code must be a 6-character KRX code.`);
+      }
+      const averagePrice = Number(holding.averagePrice);
+      if (!Number.isFinite(averagePrice) || averagePrice < 0) {
+        throw new Error(`holdings[${index}].averagePrice must be a non-negative number.`);
+      }
+      return {
+        code,
+        name: parseString(holding.name, `holdings[${index}].name`),
+        averagePrice,
+        quantity: parseInteger(holding.quantity, `holdings[${index}].quantity`)
+      };
+    }));
+  });
+
+  app.put("/settings", async (request) => {
+    const body = asObject(request.body);
+    database.updateBudgetSettings({
+      monthlyBudget: parseInteger(body.monthlyBudget, "monthlyBudget")
     });
-    database.recalculateDailyBudgetBaseline();
-    return database.getDailyBudgetSnapshot();
+    return database.getToday();
+  });
+
+  // 이전 기록을 무시하고 오늘부터 새로 계산한다. 데이터는 지우지 않는다.
+  app.post("/settings/restart", async (request) => {
+    const body = asObject(request.body);
+    database.restartTracking(parseInteger(body.monthlyBudget, "monthlyBudget"));
+    return database.getToday();
   });
 
   app.get("/goals", async (request) => {
@@ -111,7 +143,6 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       ...input,
       id: randomUUID()
     });
-    database.recalculateDailyBudgetBaseline();
 
     return reply.code(201).send(goal);
   });
@@ -123,7 +154,6 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       return reply.code(404).send({ error: "Not Found", message: "Goal not found." });
     }
 
-    database.recalculateDailyBudgetBaseline();
     return goal;
   });
 
@@ -134,7 +164,6 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       return reply.code(404).send({ error: "Not Found", message: "Goal not found." });
     }
 
-    database.recalculateDailyBudgetBaseline();
     return goal;
   });
 
@@ -145,7 +174,6 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       return reply.code(404).send({ error: "Not Found", message: "Goal not found." });
     }
 
-    database.recalculateDailyBudgetBaseline();
     return goal;
   });
 
@@ -166,7 +194,6 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       return reply.code(404).send({ error: "Not Found", message: "Goal not found." });
     }
 
-    database.recalculateDailyBudgetBaseline();
     return reply.code(204).send();
   });
 
@@ -187,8 +214,29 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   app.post("/transactions", async (request, reply) => {
     const transaction = database.createTransaction(parseCreateTransaction(request.body));
-    database.recalculateDailyBudgetBaseline();
     return reply.code(201).send(transaction);
+  });
+
+  app.post("/transactions/categorize", async (request, reply) => {
+    if (!categorization) {
+      return reply.code(503).send({
+        error: "Service Unavailable",
+        message: "Codex categorization is not configured."
+      });
+    }
+
+    return categorization.runOnce();
+  });
+
+  app.post("/transactions/refine-daily-food", async (request, reply) => {
+    if (!categorization) {
+      return reply.code(503).send({
+        error: "Service Unavailable",
+        message: "Codex categorization is not configured."
+      });
+    }
+
+    return categorization.refineDailyFoodOnce();
   });
 
   app.get<{ Params: IdParams }>("/transactions/:id", async (request, reply) => {
@@ -198,7 +246,6 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       return reply.code(404).send({ error: "Not Found", message: "Transaction not found." });
     }
 
-    database.recalculateDailyBudgetBaseline();
     return transaction;
   });
 
@@ -209,7 +256,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       return reply.code(404).send({ error: "Not Found", message: "Transaction not found." });
     }
 
-    return transaction;
+    return database.listTransactionsWithCounting({ from: transaction.date, to: transaction.date })
+      .find((item) => item.id === transaction.id) ?? transaction;
   });
 
   app.delete<{ Params: IdParams }>("/transactions/:id", async (request, reply) => {
@@ -219,7 +267,6 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       return reply.code(404).send({ error: "Not Found", message: "Transaction not found." });
     }
 
-    database.recalculateDailyBudgetBaseline();
     return reply.code(204).send();
   });
 

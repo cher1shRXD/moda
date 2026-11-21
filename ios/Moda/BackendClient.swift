@@ -76,51 +76,45 @@ struct BackendClient {
         try await send(path: "/snapshot", method: "GET")
     }
 
-    func createGoal(title: String, targetAmount: Int, dueDate: Date) async throws -> BackendGoal {
-        try await send(
-            path: "/goals",
-            method: "POST",
-            body: GoalPayload(title: title, targetAmount: targetAmount, dueDate: dueDate)
-        )
-    }
-
-    func updateGoal(id: UUID, title: String, targetAmount: Int, dueDate: Date) async throws -> BackendGoal {
-        try await send(
-            path: "/goals/\(id.uuidString)",
-            method: "PATCH",
-            body: GoalPayload(title: title, targetAmount: targetAmount, dueDate: dueDate)
-        )
-    }
-
-    func useGoal(id: UUID) async throws -> BackendGoal {
-        try await send(path: "/goals/\(id.uuidString)/use", method: "POST")
-    }
-
-    func releaseGoal(id: UUID) async throws -> BackendGoal {
-        try await send(path: "/goals/\(id.uuidString)/release", method: "POST")
-    }
-
-    func updateToday(initialAllowance: Int? = nil, adjustment: Int? = nil) async throws -> BackendDailyBudget {
-        try await send(
-            path: "/today",
-            method: "PUT",
-            body: TodayPayload(initialAllowance: initialAllowance, adjustment: adjustment)
-        )
-    }
-
-    func updateMinimumBalance(_ amount: Int) async throws -> BackendBalance {
-        try await send(
-            path: "/balance/minimum",
-            method: "PUT",
-            body: MinimumBalancePayload(minimumBalance: amount)
-        )
-    }
-
     func registerDeviceToken(_ token: String, environment: String) async throws -> BackendDeviceToken {
         try await send(
             path: "/apns/device-tokens",
             method: "POST",
             body: DeviceTokenPayload(token: token, environment: environment)
+        )
+    }
+
+    func updateTransactionClassification(id: UUID, flow: Transaction.Flow?, category: String?) async throws -> BackendTransaction {
+        try await send(
+            path: "/transactions/\(id.uuidString.lowercased())",
+            method: "PATCH",
+            body: TransactionClassificationPayload(flow: flow, category: category)
+        )
+    }
+
+    func fetchMarketSimulation() async throws -> MarketSimulation {
+        try await send(path: "/market/summary", method: "GET")
+    }
+
+    func fetchPortfolio() async throws -> Portfolio {
+        try await send(path: "/portfolio", method: "GET")
+    }
+
+    func updateMonthlyBudget(_ amount: Int) async throws -> TodayBudget {
+        try await send(path: "/settings", method: "PUT", body: MonthlyBudgetPayload(monthlyBudget: amount))
+    }
+
+    /// 이전 기록을 무시하고 오늘부터 새로 계산한다.
+    func restartTracking(monthlyBudget: Int) async throws -> TodayBudget {
+        try await send(path: "/settings/restart", method: "POST", body: MonthlyBudgetPayload(monthlyBudget: monthlyBudget))
+    }
+
+    /// excluded: true면 지출 아님, false면 지출, nil이면 서버 자동 판단으로 되돌림
+    func updateTransactionExcluded(id: UUID, excluded: Bool?) async throws -> BackendTransaction {
+        try await send(
+            path: "/transactions/\(id.uuidString.lowercased())",
+            method: "PATCH",
+            body: TransactionExcludedPayload(excluded: excluded)
         )
     }
 
@@ -219,31 +213,13 @@ private struct BackendErrorResponse: Decodable {
 
 struct BackendSnapshot: Decodable {
     let balance: BackendBalance
-    let today: BackendDailyBudget
-    let goals: [BackendGoal]
+    let today: TodayBudget
     let transactions: [BackendTransaction]
 }
 
 struct BackendBalance: Decodable {
     let currentBalance: Int
     let minimumBalance: Int
-    let updatedAt: Date
-}
-
-struct BackendDailyBudget: Decodable {
-    let initialAllowance: Int
-    let adjustment: Int
-    let updatedAt: Date
-}
-
-struct BackendGoal: Decodable {
-    let id: UUID
-    let title: String
-    let targetAmount: Int
-    let dueDate: Date
-    let status: SavingsGoal.Status
-    let completedAt: Date?
-    let createdAt: Date
     let updatedAt: Date
 }
 
@@ -254,6 +230,12 @@ struct BackendTransaction: Decodable {
     let title: String
     let amount: Int
     let kind: Transaction.Kind
+    let flow: Transaction.Flow?
+    let category: String?
+    let excluded: Bool?
+    let isCounted: Bool?
+    let autoReason: String?
+    let bankApi: JSONValue?
     let createdAt: Date
     let updatedAt: Date
 }
@@ -266,19 +248,27 @@ struct BackendDeviceToken: Decodable {
     let updatedAt: Date
 }
 
-private struct GoalPayload: Encodable {
-    let title: String
-    let targetAmount: Int
-    let dueDate: Date
+private struct TransactionClassificationPayload: Encodable {
+    let flow: Transaction.Flow?
+    let category: String?
 }
 
-private struct TodayPayload: Encodable {
-    let initialAllowance: Int?
-    let adjustment: Int?
+private struct MonthlyBudgetPayload: Encodable {
+    let monthlyBudget: Int
 }
 
-private struct MinimumBalancePayload: Encodable {
-    let minimumBalance: Int
+private struct TransactionExcludedPayload: Encodable {
+    let excluded: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case excluded
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        // nil도 명시적으로 null로 보내야 서버가 자동 판단으로 되돌린다.
+        try container.encode(excluded, forKey: .excluded)
+    }
 }
 
 private struct DeviceTokenPayload: Encodable {

@@ -5,6 +5,10 @@ export type ServerConfig = {
   port: number;
   apiKey: string;
   databasePath: string;
+  marketDatabasePath: string;
+  marketSimulationEnabled: boolean;
+  aiTraderEnabled: boolean;
+  ownerName?: string;
   bankApi: {
     syncEnabled: boolean;
     syncIntervalMs: number;
@@ -16,6 +20,15 @@ export type ServerConfig = {
     accountPassword?: string;
     residentNumber?: string;
     lookbackDays: number;
+    ignoreBefore?: string;
+  };
+  categorization: {
+    enabled: boolean;
+    codexCommand: string;
+    codexModel?: string;
+    dailyHour: number;
+    dailyMinute: number;
+    maxGroups: number;
   };
   apns: {
     teamId?: string;
@@ -57,6 +70,13 @@ export function loadConfig(): ServerConfig {
     port: numberEnv("MODA_PORT", 8080),
     apiKey: optionalEnv("MODA_API_KEY") ?? "dev-moda-api-key",
     databasePath: path.resolve(process.cwd(), databasePath),
+    marketDatabasePath: path.resolve(
+      process.cwd(),
+      optionalEnv("MODA_MARKET_DATABASE_PATH") ?? path.join(path.dirname(databasePath), "market.sqlite")
+    ),
+    marketSimulationEnabled: booleanEnv("MODA_MARKET_SIMULATION_ENABLED", true),
+    aiTraderEnabled: booleanEnv("MODA_AI_TRADER_ENABLED", true),
+    ownerName: optionalEnv("MODA_OWNER_NAME"),
     bankApi: {
       syncEnabled: booleanEnv("MODA_BANKAPI_SYNC_ENABLED", false),
       syncIntervalMs: numberEnv("MODA_BANKAPI_SYNC_INTERVAL_MS", 300_000),
@@ -67,7 +87,17 @@ export function loadConfig(): ServerConfig {
       accountNumber: optionalEnv("MODA_BANKAPI_ACCOUNT_NUMBER"),
       accountPassword: optionalEnv("MODA_BANKAPI_ACCOUNT_PASSWORD"),
       residentNumber: optionalEnv("MODA_BANKAPI_RESIDENT_NUMBER"),
-      lookbackDays: numberEnv("MODA_BANKAPI_LOOKBACK_DAYS", 7)
+      lookbackDays: numberEnv("MODA_BANKAPI_LOOKBACK_DAYS", 7),
+      ignoreBefore: optionalEnv("MODA_BANKAPI_IGNORE_BEFORE")
+    },
+    categorization: {
+      enabled: booleanEnv("MODA_CODEX_CATEGORIZATION_ENABLED", false),
+      codexCommand: optionalEnv("MODA_CODEX_COMMAND") ?? "codex",
+      // 비우면 Codex 기본 모델. ChatGPT 계정 로그인에서는 gpt-5.5 같은 이름을 지정하면 거부된다.
+      codexModel: optionalEnv("MODA_CODEX_MODEL"),
+      dailyHour: numberEnv("MODA_CODEX_CATEGORIZATION_HOUR", 0),
+      dailyMinute: numberEnv("MODA_CODEX_CATEGORIZATION_MINUTE", 0),
+      maxGroups: numberEnv("MODA_CODEX_CATEGORIZATION_MAX_GROUPS", 120)
     },
     apns: {
       teamId: optionalEnv("MODA_APNS_TEAM_ID"),
