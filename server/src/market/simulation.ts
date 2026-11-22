@@ -524,7 +524,7 @@ export class SimulationService {
           curve
         };
       }),
-      ai: (["KR", "US"] as const).map((market) => {
+      ai: (["KR", "US", "CRYPTO"] as const).map((market) => {
         const decision = this.aiTrader?.latestDecision(market);
         const memory = this.aiTrader?.memory(market);
         return {

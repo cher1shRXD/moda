@@ -9,7 +9,6 @@ import type {
   CreateTransactionInput,
   DeviceTokenRecord,
   GoalRecord,
-  BudgetSettingsRecord,
   HoldingRecord,
   GoalStatus,
   TodaySnapshot,
@@ -20,7 +19,7 @@ import type {
   UpdateGoalInput,
   UpdateTransactionInput
 } from "./types.js";
-import { computeToday, countedTransactions, kstDay, kstDayStartIso } from "./budget.js";
+import { computeToday, countedTransactions } from "./budget.js";
 
 type GoalRow = {
   id: string;
@@ -80,7 +79,7 @@ type NotificationStateRow = {
 export class ModaDatabase {
   private readonly db: DatabaseSync;
 
-  constructor(databasePath: string, private readonly options: { ownerName?: string } = {}) {
+  constructor(databasePath: string, private readonly options: { ownerName?: string; depositKeyword?: string } = {}) {
     fs.mkdirSync(path.dirname(databasePath), { recursive: true });
     this.db = new DatabaseSync(databasePath);
     this.db.exec("PRAGMA foreign_keys = ON;");
@@ -127,45 +126,8 @@ export class ModaDatabase {
     return next;
   }
 
-  getBudgetSettings(): BudgetSettingsRecord {
-    const row = this.db
-      .prepare("SELECT monthly_allowance, tracking_start_at, updated_at FROM living_expense_settings WHERE id = 1")
-      .get() as { monthly_allowance: number; tracking_start_at: string | null; updated_at: string } | undefined;
-
-    if (!row) {
-      return { monthlyBudget: 0, trackingStartAt: null, updatedAt: new Date().toISOString() };
-    }
-
-    return { monthlyBudget: row.monthly_allowance, trackingStartAt: row.tracking_start_at, updatedAt: row.updated_at };
-  }
-
-  updateBudgetSettings(input: { monthlyBudget?: number; trackingStartAt?: string | null }): BudgetSettingsRecord {
-    const current = this.getBudgetSettings();
-    const next = {
-      monthlyBudget: input.monthlyBudget ?? current.monthlyBudget,
-      trackingStartAt: input.trackingStartAt === undefined ? current.trackingStartAt : input.trackingStartAt,
-      updatedAt: new Date().toISOString()
-    };
-    this.db
-      .prepare(
-        `INSERT INTO living_expense_settings (id, monthly_allowance, cycle_start_day, tracking_start_at, updated_at)
-         VALUES (1, ?, 1, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           monthly_allowance = excluded.monthly_allowance,
-           tracking_start_at = excluded.tracking_start_at,
-           updated_at = excluded.updated_at`
-      )
-      .run(next.monthlyBudget, next.trackingStartAt, next.updatedAt);
-    return next;
-  }
-
-  // 이전 데이터는 지우지 않고, 오늘 0시(KST) 이전 거래를 계산에서 무시한다.
-  restartTracking(monthlyBudget: number, now: Date = new Date()): BudgetSettingsRecord {
-    return this.updateBudgetSettings({ monthlyBudget, trackingStartAt: kstDayStartIso(kstDay(now)) });
-  }
-
   listTransactionsWithCounting(filters: { from?: string; to?: string }) {
-    const counted = countedTransactions(this.listTransactions({}), this.options.ownerName);
+    const counted = countedTransactions(this.listTransactions({}), this.options.ownerName, this.options.depositKeyword);
     return this.listTransactions(filters).map((transaction) => ({
       ...transaction,
       isCounted: counted.isCounted(transaction),
@@ -206,13 +168,11 @@ export class ModaDatabase {
   }
 
   getToday(now: Date = new Date()): TodaySnapshot {
-    const settings = this.getBudgetSettings();
     return computeToday({
       now,
-      monthlyBudget: settings.monthlyBudget,
-      trackingStartAt: settings.trackingStartAt,
       transactions: this.listTransactions({}),
-      ownerName: this.options.ownerName
+      ownerName: this.options.ownerName,
+      depositKeyword: this.options.depositKeyword
     });
   }
 

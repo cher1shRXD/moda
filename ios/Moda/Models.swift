@@ -7,6 +7,7 @@ struct FinanceState: Codable, Equatable {
     var selectedMonth: Date
     var portfolio: Portfolio? = nil
     var marketSimulation: MarketSimulation? = nil
+    var cryptoOverview: CryptoOverview? = nil
 
     static var empty: FinanceState {
         let now = Date()
@@ -31,6 +32,7 @@ struct FinanceState: Codable, Equatable {
         selectedMonth = (try? container.decodeIfPresent(Date.self, forKey: .selectedMonth)) ?? FinanceState.empty.selectedMonth
         portfolio = try? container.decodeIfPresent(Portfolio.self, forKey: .portfolio)
         marketSimulation = try? container.decodeIfPresent(MarketSimulation.self, forKey: .marketSimulation)
+        cryptoOverview = try? container.decodeIfPresent(CryptoOverview.self, forKey: .cryptoOverview)
     }
 }
 
@@ -51,10 +53,13 @@ struct TodayBudget: Codable, Equatable {
     }
 
     var isConfigured: Bool
-    var monthlyBudget: Int
     var trackingStartAt: Date?
     var month: String
     var budgetAmount: Int
+    /// deposit: 이번 달 생활비 입금 / provisional: 입금 전이라 지난달 금액 / manual: 직접 입력
+    var budgetSource: String?
+    var depositAmount: Int?
+    var depositKeyword: String?
     var addedAmount: Int
     var spentThisMonth: Int
     var remainingBudget: Int
@@ -73,10 +78,12 @@ struct TodayBudget: Codable, Equatable {
 
     static let empty = TodayBudget(
         isConfigured: false,
-        monthlyBudget: 0,
         trackingStartAt: nil,
         month: "",
         budgetAmount: 0,
+        budgetSource: nil,
+        depositAmount: nil,
+        depositKeyword: nil,
         addedAmount: 0,
         spentThisMonth: 0,
         remainingBudget: 0,
@@ -184,6 +191,21 @@ struct MarketSimulation: Codable, Equatable {
 
     var strategies: [StrategySummary]
     var ai: [AiState]?
+}
+
+/// 업비트 원화마켓 거래대금 상위 코인 현황
+struct CryptoOverview: Codable, Equatable {
+    struct Coin: Codable, Equatable {
+        var market: String
+        var name: String
+        var price: Double
+        var changeRate24h: Double
+        var tradingValue24h: Double
+        var flagged: Bool
+    }
+
+    var updatedAt: Date
+    var coins: [Coin]
 }
 
 struct Transaction: Codable, Identifiable, Equatable {
@@ -304,22 +326,5 @@ enum JSONValue: Codable, Equatable {
         }
 
         return nil
-    }
-}
-
-struct CategorySpendingSummary: Identifiable, Equatable {
-    let flow: Transaction.Flow?
-    let category: String
-    let amount: Int
-    let expenseAmount: Int
-    let incomeAmount: Int
-    let transactions: [Transaction]
-    let averageAmount: Int?
-    let share: Double
-
-    var id: String { "\(flow?.rawValue ?? "unclassified"):\(category)" }
-
-    var differenceFromAverage: Int? {
-        averageAmount.map { amount - $0 }
     }
 }

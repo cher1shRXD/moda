@@ -17,6 +17,8 @@ export type Features = {
   // AI가 고른 경우에만 채워진다
   reason?: string;
   confidence?: number;
+  // 코인: 직전 칸에서 같은 코인을 들고 넘어왔으면 매수 비용을 다시 물리지 않는다
+  carriedIn?: boolean;
 };
 
 export type Candidate = {
@@ -86,6 +88,13 @@ function volumeMomentum(limit: number, minChange: number, maxChange: number) {
     .sort(byDesc(({ features }) => features.volumeRatio ?? 0))
     .slice(0, limit);
 }
+
+// 코인 규칙. 코인에서는 changeRate=직전 4시간 수익률, return5d=24시간 수익률, rangePosition=24시간 고저 위치.
+const btcOf = (candidates: Candidate[]) => candidates.find(({ item }) => item.code === "KRW-BTC")?.features;
+const topByValue = (candidates: Candidate[], count: number) =>
+  new Set([...candidates].sort((a, b) => (b.features.tradingValue ?? 0) - (a.features.tradingValue ?? 0)).slice(0, count).map(({ item }) => item.code));
+const btcCalm = (btc: Features | undefined) =>
+  btc !== undefined && btc.changeRate > -1.5 && !((btc.return5d ?? 0) <= -2 && btc.changeRate < 0);
 
 export const strategies: Strategy[] = [
   {
@@ -247,6 +256,86 @@ export const strategies: Strategy[] = [
     notional: 1_000,
     groups: ["ndx100"],
     pick: rebound(5, 3)
+  },
+  {
+    id: "ai_crypto",
+    version: 1,
+    market: "CRYPTO",
+    label: "AI 트레이더",
+    description: "AI가 업비트 상위 코인 중 4시간마다 최대 3개를 고르고, 하루 한 번 결과를 보고 교훈을 고쳐 쓴다.",
+    notional: 1_000_000,
+    groups: ["crypto"],
+    pick: () => [],
+    isAi: true
+  },
+  {
+    id: "crypto_all",
+    version: 1,
+    market: "CRYPTO",
+    label: "상위 30개 전체 (기준선)",
+    description: "거래대금 상위 30개 코인을 4시간마다 똑같이 산다.",
+    notional: 1_000_000,
+    groups: ["crypto"],
+    pick: (candidates) => candidates
+  },
+  {
+    id: "crypto_btc",
+    version: 1,
+    market: "CRYPTO",
+    label: "비트코인만 (기준선)",
+    description: "비트코인만 계속 들고 있는 것과 같다. 다른 규칙이 이걸 이기는지 본다.",
+    notional: 1_000_000,
+    groups: ["crypto"],
+    pick: (candidates) => candidates.filter(({ item }) => item.code === "KRW-BTC")
+  },
+  {
+    id: "crypto_momentum",
+    version: 1,
+    market: "CRYPTO",
+    label: "대형 코인 모멘텀 (리서치 가설)",
+    description: "BTC가 안정적일 때, 상위 10개 중 4시간 +0.5~4%, 24시간 +2~15%, 고저위치 0.6~0.9, 거래량 1.2~3배, BTC보다 강한 코인 최대 3개. 과열(거래량 5배·4시간 +6%·24시간 +20% 초과) 제외.",
+    notional: 1_000_000,
+    groups: ["crypto"],
+    pick: (candidates) => {
+      const btc = btcOf(candidates);
+      if (!btcCalm(btc)) return [];
+      const top10 = topByValue(candidates, 10);
+      return candidates
+        .filter(({ item, features: f }) =>
+          top10.has(item.code) &&
+          f.changeRate >= 0.5 && f.changeRate <= 4 &&
+          (f.return5d ?? 0) >= 2 && (f.return5d ?? 0) <= 15 &&
+          (f.rangePosition ?? 0) >= 0.6 && (f.rangePosition ?? 1) <= 0.9 &&
+          (f.volumeRatio ?? 0) >= 1.2 && (f.volumeRatio ?? 99) <= 3 &&
+          f.changeRate > (btc?.changeRate ?? 0)
+        )
+        .sort((a, b) =>
+          (b.features.changeRate - (btc?.changeRate ?? 0)) * Math.min(b.features.volumeRatio ?? 1, 3) -
+          (a.features.changeRate - (btc?.changeRate ?? 0)) * Math.min(a.features.volumeRatio ?? 1, 3)
+        )
+        .slice(0, 3);
+    }
+  },
+  {
+    id: "crypto_reversal",
+    version: 1,
+    market: "CRYPTO",
+    label: "개별 급락 반등 (리서치 가설)",
+    description: "BTC는 잠잠한데(4시간 -1% 초과) 혼자 4시간 -3% 이상 빠지고 저가 근처에서 거래량 1.5배 이상인 상위 10개 코인 최대 2개.",
+    notional: 1_000_000,
+    groups: ["crypto"],
+    pick: (candidates) => {
+      const btc = btcOf(candidates);
+      if (!btc || btc.changeRate <= -1) return [];
+      const top10 = topByValue(candidates, 10);
+      return candidates
+        .filter(({ item, features: f }) =>
+          top10.has(item.code) && item.code !== "KRW-BTC" &&
+          f.changeRate <= -3 && (f.rangePosition ?? 1) <= 0.3 && (f.volumeRatio ?? 0) >= 1.5
+        )
+        .sort((a, b) => a.features.changeRate - b.features.changeRate)
+        .slice(0, 2);
+    }
   }
 ];
 
@@ -254,6 +343,10 @@ export const strategies: Strategy[] = [
 export type CostModel = { buy: number; sell: number };
 
 export function costModel(item: UniverseItem): CostModel {
+  if (item.market === "CRYPTO") {
+    // 업비트 원화마켓 수수료 0.05% + 슬리피지 0.05%
+    return { buy: 0.001, sell: 0.001 };
+  }
   const commission = item.market === "KR" ? 0.00015 : 0.001;
   const slippage = 0.0005;
   // 국내 주식은 팔 때 거래세(농특세 포함). ETF는 없음.

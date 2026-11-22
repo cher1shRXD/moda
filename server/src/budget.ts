@@ -11,22 +11,33 @@ const REFUND_WINDOW_DAYS = 14;
 
 export type BudgetInput = {
   now: Date;
-  monthlyBudget: number;
-  trackingStartAt: string | null;
   transactions: TransactionRecord[];
   ownerName?: string;
+  // 이 글자가 보낸 사람 칸에 찍힌 입금을 생활비로 본다 (자동이체 받는분 메모)
+  depositKeyword?: string;
 };
+
+export type BudgetSource = "deposit" | "provisional";
+
+export function isBudgetDeposit(transaction: TransactionRecord, keyword?: string): boolean {
+  const word = keyword?.replace(/\s/g, "");
+  return transaction.kind === "income" &&
+    transaction.excluded !== true &&
+    Boolean(word) &&
+    transaction.title.replace(/\s/g, "").includes(word!);
+}
 
 export type CountedTransactions = {
   // 이 거래가 계산에 들어가는지. 출금이면 "쓴 돈", 입금이면 "이번 달 생활비에 더한 돈".
   isCounted: (transaction: TransactionRecord) => boolean;
   // 사람이 정하지 않았을 때 자동으로 뺀 이유
-  autoReason: (transaction: TransactionRecord) => "owner" | "refund" | null;
+  autoReason: (transaction: TransactionRecord) => "owner" | "refund" | "budget" | null;
 };
 
-export function countedTransactions(transactions: TransactionRecord[], ownerName?: string): CountedTransactions {
+export function countedTransactions(transactions: TransactionRecord[], ownerName?: string, depositKeyword?: string): CountedTransactions {
   const refunded = refundPairs(transactions, ownerName);
-  const autoReason = (transaction: TransactionRecord): "owner" | "refund" | null => {
+  const autoReason = (transaction: TransactionRecord): "owner" | "refund" | "budget" | null => {
+    if (isBudgetDeposit(transaction, depositKeyword)) return "budget";
     if (refunded.has(transaction.id)) return "refund";
     if (transaction.kind === "expense" && isOwnerName(transaction.title, ownerName)) return "owner";
     return null;
@@ -40,8 +51,8 @@ export function countedTransactions(transactions: TransactionRecord[], ownerName
         return !transaction.excluded;
       }
       if (transaction.kind === "income") {
-        // 입금은 기본으로 무시한다. 생활비를 언제 얼마나 옮기든 숫자가 흔들리지 않게.
-        return false;
+        // 생활비 입금만 센다. 그 밖의 입금은 언제 얼마나 옮기든 숫자가 흔들리지 않게 무시한다.
+        return isBudgetDeposit(transaction, depositKeyword);
       }
       return autoReason(transaction) === null;
     }
@@ -50,13 +61,22 @@ export function countedTransactions(transactions: TransactionRecord[], ownerName
 
 export function computeToday(input: BudgetInput): TodaySnapshot {
   const today = kstDay(input.now);
-  const trackingStartDay = input.trackingStartAt ? kstDay(new Date(input.trackingStartAt)) : today;
+  // 기록은 첫 생활비 입금이 들어온 날부터 시작한다. 그 전 거래는 보지 않는다.
+  const firstDeposit = input.transactions
+    .filter((transaction) => isBudgetDeposit(transaction, input.depositKeyword) && kstDay(new Date(transaction.date)) <= today)
+    .sort((a, b) => Date.parse(a.date) - Date.parse(b.date))[0];
+  if (!firstDeposit) {
+    return waitingSnapshot(today, input.depositKeyword);
+  }
+  const trackingStartDay = kstDay(new Date(firstDeposit.date));
+  const trackingStartAt = kstDayStartIso(trackingStartDay);
   const tracked = input.transactions.filter((transaction) => kstDay(new Date(transaction.date)) >= trackingStartDay);
-  const counted = countedTransactions(tracked, input.ownerName);
+  const counted = countedTransactions(tracked, input.ownerName, input.depositKeyword);
+  const shared = { allTransactions: input.transactions, depositKeyword: input.depositKeyword };
 
-  const month = monthState({ day: today, trackingStartDay, monthlyBudget: input.monthlyBudget, transactions: tracked, counted });
+  const month = monthState({ day: today, trackingStartDay, transactions: tracked, counted, ...shared });
   const yesterday = today - 1 >= trackingStartDay && kstMonthStart(today - 1) === kstMonthStart(today)
-    ? monthState({ day: today - 1, trackingStartDay, monthlyBudget: input.monthlyBudget, transactions: tracked, counted })
+    ? monthState({ day: today - 1, trackingStartDay, transactions: tracked, counted, ...shared })
     : undefined;
 
   const elapsedDays = Math.max(today - month.startDay + 1, 1);
@@ -67,11 +87,13 @@ export function computeToday(input: BudgetInput): TodaySnapshot {
 
   return {
     // 앱에서 "오늘부터 시작"을 누르기 전까지는 예전 설정값이 있어도 설정 전으로 본다.
-    isConfigured: input.monthlyBudget > 0 && input.trackingStartAt !== null,
-    monthlyBudget: input.monthlyBudget,
-    trackingStartAt: input.trackingStartAt,
+    isConfigured: true,
+    trackingStartAt,
     month: kstMonthKey(today),
     budgetAmount: month.budgetAmount,
+    budgetSource: month.budgetSource,
+    depositAmount: month.depositAmount,
+    depositKeyword: input.depositKeyword ?? null,
     addedAmount: month.addedAmount,
     spentThisMonth,
     remainingBudget: leftAfterToday,
@@ -90,16 +112,17 @@ export function computeToday(input: BudgetInput): TodaySnapshot {
     changeSummary: yesterday || today === trackingStartDay
       ? changeSummary(month, yesterday)
       : `${Number(kstMonthKey(today).slice(5))}월 생활비가 새로 시작됐어요.`,
-    months: budgetMonths({ today, trackingStartDay, monthlyBudget: input.monthlyBudget, transactions: tracked, counted })
+    months: budgetMonths({ today, trackingStartDay, transactions: tracked, counted, ...shared })
   };
 }
 
 type MonthStateInput = {
   day: number;
   trackingStartDay: number;
-  monthlyBudget: number;
   transactions: TransactionRecord[];
   counted: CountedTransactions;
+  allTransactions: TransactionRecord[];
+  depositKeyword?: string;
 };
 
 type MonthState = ReturnType<typeof monthState>;
@@ -108,23 +131,45 @@ function monthState(input: MonthStateInput) {
   const calendarStart = kstMonthStart(input.day);
   const nextMonthStart = kstMonthStart(input.day, 1);
   const startDay = Math.max(calendarStart, input.trackingStartDay);
-  const daysInMonth = nextMonthStart - calendarStart;
-  // 중간에 시작한 달은 남은 날 비율만큼만 생활비로 잡는다.
-  const baseBudget = Math.round(input.monthlyBudget * ((nextMonthStart - startDay) / daysInMonth));
+  const dayOf = (transaction: TransactionRecord) => kstDay(new Date(transaction.date));
 
-  const inMonth = input.transactions.filter((transaction) => {
-    const day = kstDay(new Date(transaction.date));
-    return day >= startDay && day < nextMonthStart && input.counted.isCounted(transaction);
-  });
-  const addedAmount = sum(inMonth.filter((item) => item.kind === "income" && kstDay(new Date(item.date)) <= input.day));
+  // 1순위: 이번 달 들어온 생활비 입금. 실제로 옮긴 돈이라 날짜 비례 없이 그대로 쓴다.
+  const depositAmount = sum(input.transactions.filter((transaction) =>
+    isBudgetDeposit(transaction, input.depositKeyword) &&
+    dayOf(transaction) >= calendarStart && dayOf(transaction) < nextMonthStart && dayOf(transaction) <= input.day
+  ));
+  // 2순위: 아직 안 들어왔으면(1일이 휴일 등) 가장 최근 달의 생활비 입금액을 임시로 쓴다.
+  const previousDeposit = depositAmount > 0 ? 0 : lastMonthDeposit(input.allTransactions, calendarStart, input.depositKeyword);
+  const budgetSource: BudgetSource = depositAmount > 0 ? "deposit" : "provisional";
+  const baseBudget = depositAmount > 0 ? depositAmount : previousDeposit;
+
+  const inMonth = input.transactions.filter((transaction) =>
+    dayOf(transaction) >= startDay && dayOf(transaction) < nextMonthStart && input.counted.isCounted(transaction)
+  );
+  // 생활비 입금은 이미 baseBudget에 들어갔으니, 따로 더한 입금(용돈 등)만 추가로 센다.
+  const addedAmount = sum(inMonth.filter((item) =>
+    item.kind === "income" && !isBudgetDeposit(item, input.depositKeyword) && dayOf(item) <= input.day
+  ));
   const expenses = inMonth.filter((item) => item.kind === "expense");
-  const spentBeforeDay = sum(expenses.filter((item) => kstDay(new Date(item.date)) < input.day));
-  const spentOnDay = sum(expenses.filter((item) => kstDay(new Date(item.date)) === input.day));
+  const spentBeforeDay = sum(expenses.filter((item) => dayOf(item) < input.day));
+  const spentOnDay = sum(expenses.filter((item) => dayOf(item) === input.day));
   const budgetAmount = baseBudget + addedAmount;
   const remainingDays = Math.max(nextMonthStart - input.day, 1);
   const dailyAmount = Math.floor(Math.max(budgetAmount - spentBeforeDay, 0) / remainingDays);
 
-  return { startDay, budgetAmount, addedAmount, spentBeforeDay, spentOnDay, remainingDays, dailyAmount };
+  return { startDay, budgetAmount, budgetSource, depositAmount, addedAmount, spentBeforeDay, spentOnDay, remainingDays, dailyAmount };
+}
+
+function lastMonthDeposit(transactions: TransactionRecord[], beforeDay: number, keyword?: string): number {
+  const byMonth = new Map<number, number>();
+  for (const transaction of transactions) {
+    const day = kstDay(new Date(transaction.date));
+    if (day >= beforeDay || !isBudgetDeposit(transaction, keyword)) continue;
+    const month = kstMonthStart(day);
+    byMonth.set(month, (byMonth.get(month) ?? 0) + transaction.amount);
+  }
+  const latest = Math.max(...byMonth.keys(), -Infinity);
+  return Number.isFinite(latest) ? byMonth.get(latest) ?? 0 : 0;
 }
 
 function budgetMonths(input: Omit<MonthStateInput, "day"> & { today: number }): BudgetMonthRecord[] {
@@ -176,6 +221,33 @@ function refundPairs(transactions: TransactionRecord[], ownerName?: string): Set
 function isOwnerName(title: string, ownerName?: string): boolean {
   const name = ownerName?.replace(/\s/g, "");
   return Boolean(name) && title.replace(/\s/g, "").includes(name!);
+}
+
+function waitingSnapshot(today: number, keyword?: string): TodaySnapshot {
+  return {
+    isConfigured: false,
+    trackingStartAt: null,
+    month: kstMonthKey(today),
+    budgetAmount: 0,
+    budgetSource: "provisional",
+    depositAmount: 0,
+    depositKeyword: keyword ?? null,
+    addedAmount: 0,
+    spentThisMonth: 0,
+    remainingBudget: 0,
+    dailyAmount: 0,
+    spentAmount: 0,
+    availableAmount: 0,
+    overspentAmount: 0,
+    usagePercent: 0,
+    remainingDays: Math.max(kstMonthStart(today, 1) - today, 1),
+    tomorrowDailyAmount: 0,
+    averageDailySpending: 0,
+    projectedLeftover: 0,
+    yesterdayDailyAmount: null,
+    changeSummary: `첫 '${keyword ?? "생활비"}' 입금이 들어오면 그날부터 기록을 시작해요.`,
+    months: []
+  };
 }
 
 function changeSummary(today: MonthState, yesterday: MonthState | undefined): string {

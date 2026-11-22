@@ -10,11 +10,11 @@ import type { MarketStore, SimTrade } from "./simulation.js";
 // AI가 직접 종목을 고르고(15:15), 다음날 시가에 판 결과를 보고 스스로 교훈 메모를 고쳐 쓴다.
 // 모델 가중치가 바뀌는 게 아니라 "교훈 메모 + 매매일지"가 다음 판단에 들어가는 방식이다.
 
-export const AI_STRATEGY_IDS: Record<Market, string> = { KR: "ai_kr", US: "ai_us" };
-const MIN_PICKS = 2;
-const MAX_PICKS = 5;
+export const AI_STRATEGY_IDS: Record<Market, string> = { KR: "ai_kr", US: "ai_us", CRYPTO: "ai_crypto" };
+const PICK_RANGE: Record<Market, [number, number]> = { KR: [2, 5], US: [2, 5], CRYPTO: [1, 3] };
 const MEMORY_MAX_CHARS = 2500;
-const KNOWLEDGE_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "knowledge", "overnight.md");
+const KNOWLEDGE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "knowledge");
+const KNOWLEDGE_FILE: Record<Market, string> = { KR: "overnight.md", US: "overnight.md", CRYPTO: "crypto.md" };
 
 export type AiPick = { code: string; confidence: number; reason: string };
 export type AiDecision = { marketView: string; picks: AiPick[]; skipReason: string | null };
@@ -22,8 +22,13 @@ export type AiDecision = { marketView: string; picks: AiPick[]; skipReason: stri
 export type AiTraderConfig = {
   enabled: boolean;
   codexCommand: string;
+  // 같은 프롬프트로 비교해 보니 가장 싼 모델(luna, low)도 판단이 충분했다. 토큰은 대부분 입력이라 후보를 줄이는 게 더 크다.
   codexModel?: string;
+  reasoningEffort?: string;
 };
+
+// 판단 대상이 될 수 없는 종목은 빼서 입력 토큰을 줄인다.
+const SHORTLIST_SIZE = 70;
 
 export class AiTrader {
   constructor(
@@ -64,15 +69,17 @@ export class AiTrader {
     const memory = this.memory(market);
     const prompt = [
       header(market),
-      section("공개 연구에서 정리한 지식", await knowledge()),
+      section("공개 연구에서 정리한 지식", await knowledge(market)),
       section("내가 직접 겪으며 정리한 교훈 메모", memory?.content ?? "(아직 없음. 첫 매매다.)"),
       section("최근 내 매매일지 (사서 다음날 시가에 판 결과, 비용 차감 후)", journal(this.store, market)),
       section("오늘 시장 맥락", context.join("\n")),
-      section(`오늘(${date}) 후보 종목 ${candidates.length}개`, candidateTable(candidates)),
+      section(`${market === "CRYPTO" ? `이번 칸(${date})` : `오늘(${date})`} 후보 ${shortlist(candidates).length}개 (전체 ${candidates.length}개 중 신호가 있거나 거래대금이 큰 종목)`, candidateTable(shortlist(candidates), market)),
       [
         "## 할 일",
-        `- 오늘 종가에 사서 다음 거래일 시가에 팔 종목을 ${MIN_PICKS}~${MAX_PICKS}개 고른다. 가상 매매라서 돈을 잃는 것보다 결과를 못 받아 배우지 못하는 게 더 큰 손해다. 확신이 없으면 confidence를 낮게 매기고 그래도 고른다.`,
-        "- 비용(국내 주식 왕복 약 0.33%, ETF 약 0.13%, 미국 약 0.3%)을 넘을 가능성이 가장 높은 쪽을 고른다. 서로 다른 가설을 시험할 수 있게 고르면 더 좋다.",
+        `- ${market === "CRYPTO" ? "지금 사서 4시간 뒤 다음 칸 시작에 팔" : "오늘 종가에 사서 다음 거래일 시가에 팔"} 종목을 ${PICK_RANGE[market][0]}~${PICK_RANGE[market][1]}개 고른다. 가상 매매라서 돈을 잃는 것보다 결과를 못 받아 배우지 못하는 게 더 큰 손해다. 확신이 없으면 confidence를 낮게 매기고 그래도 고른다.`,
+        market === "CRYPTO"
+          ? "- 비용은 왕복 약 0.2%(수수료 0.1% + 슬리피지). 직전 칸에 고른 코인을 다시 고르면 팔지 않고 들고 가는 것이라 비용이 들지 않는다. 지식의 '기본값은 현금'은 실전 기준이다. 지금은 배우기 위한 가상 매매라서, 조건이 나쁘면 가장 덜 나쁜 1개를 낮은 확신으로 고르고 그 이유를 적어라."
+          : "- 비용(국내 주식 왕복 약 0.33%, ETF 약 0.13%, 미국 약 0.3%)을 넘을 가능성이 가장 높은 쪽을 고른다. 서로 다른 가설을 시험할 수 있게 고르면 더 좋다.",
         "- 같은 방향 레버리지와 일반 ETF를 동시에 사서 위험을 겹치지 마라.",
         "- 지식에 나오지만 위 데이터에 없는 정보(실적 일정, 투자경고 지정, 나스닥 선물, 수급 등)는 모른다고 가정하고 지어내지 마라.",
         "- 각 종목마다 confidence(0~1)와 고른 근거를 한두 문장으로 남긴다. 근거는 위 지식·교훈·데이터 중 무엇을 썼는지 구체적으로.",
@@ -83,7 +90,7 @@ export class AiTrader {
     const raw = await this.runJson(prompt, decisionSchema, 240_000);
     const decision = parseDecision(raw);
     const byCode = new Map(candidates.map((candidate) => [candidate.item.code, candidate]));
-    const valid = decision.picks.filter((pick) => byCode.has(pick.code)).slice(0, MAX_PICKS);
+    const valid = decision.picks.filter((pick) => byCode.has(pick.code)).slice(0, PICK_RANGE[market][1]);
 
     this.store.db
       .prepare(
@@ -139,6 +146,36 @@ export class AiTrader {
     return `memory v${(memory?.version ?? 0) + 1} (${lessons.length} chars)`;
   }
 
+  // 코인용: 하루 한 번, 지난 24시간(6칸) 결과를 모아서 교훈을 고쳐 쓴다. 칸마다 하면 잡음에 휘둘리고 토큰도 6배 든다.
+  async reflectDaily(market: Market, slotKey: string): Promise<string> {
+    const since = shiftSlot(slotKey, -24);
+    const closed = (strategyId: string) => this.store.trades({ market, strategy: strategyId, status: "closed", limit: 500 })
+      .filter((trade) => trade.exitDate !== null && trade.exitDate > since && trade.exitDate <= slotKey);
+    const mine = closed(AI_STRATEGY_IDS[market]);
+    if (mine.length === 0) return "no trades";
+    const average = (trades: SimTrade[]) => trades.length ? trades.reduce((t, x) => t + (x.netReturn ?? 0), 0) / trades.length : null;
+    const memory = this.memory(market);
+    const prompt = [
+      "너는 업비트 코인을 4시간마다 사고파는 단타 트레이더다. 지난 24시간 결과를 보고 교훈 메모를 고쳐 쓴다.",
+      section("지금까지의 교훈 메모", memory?.content ?? "(없음)"),
+      section("지난 24시간 내 매매 (비용 차감 후)", mine.map((trade) => `- ${trade.signalDate} ${trade.name}: ${pct(trade.netReturn)} · ${featureText(trade)} · 근거: ${trade.features.reason ?? "-"}`).join("\n")),
+      section("같은 기간 기준선 평균", `상위 30개 전체 ${pct(average(closed("crypto_all")))} · 비트코인만 ${pct(average(closed("crypto_btc")))} · 내 평균 ${pct(average(mine))}`),
+      [
+        "## 할 일",
+        `- 교훈 메모 전체를 다시 써라. ${MEMORY_MAX_CHARS}자 이내, 짧은 항목 목록.`,
+        "- 하루 결과는 대부분 운이다. 여러 날 반복된 패턴만 교훈으로 굳히고 근거 횟수를 괄호로 적어라. 확신 없는 건 '가설'로.",
+        "- 기준선보다 나았는지 기준으로 판단하라. 틀린 교훈은 지워라."
+      ].join("\n")
+    ].join("\n\n");
+    const raw = await this.runJson(prompt, reflectionSchema, 180_000);
+    const lessons = String((JSON.parse(raw) as { lessons?: unknown }).lessons ?? "").trim().slice(0, MEMORY_MAX_CHARS);
+    if (!lessons) return "empty";
+    this.store.db
+      .prepare("INSERT INTO ai_memory (market, version, content, source_date, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(market, (memory?.version ?? 0) + 1, lessons, slotKey, new Date().toISOString());
+    return `memory v${(memory?.version ?? 0) + 1}`;
+  }
+
   private async runJson(prompt: string, schema: object, timeout: number): Promise<string> {
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "moda-ai-trader-"));
     const schemaPath = path.join(tempDir, "schema.json");
@@ -152,14 +189,27 @@ export class AiTrader {
         "--output-last-message", outputPath,
         "-"
       ];
-      if (this.config.codexModel) args.push("--model", this.config.codexModel);
-      const { stdout, stderr } = await runCodex(this.config.codexCommand, args, prompt, {
-        cwd: tempDir,
-        env: { ...process.env, NO_COLOR: "1" },
-        timeout,
-        maxBuffer: 4 * 1024 * 1024
-      });
-      return await readCodexOutput(outputPath, stdout, stderr);
+      const run = async (model: string | undefined) => {
+        const modelArgs = model ? ["--model", model] : [];
+        const effortArgs = this.config.reasoningEffort ? ["-c", `model_reasoning_effort=${this.config.reasoningEffort}`] : [];
+        const { stdout, stderr } = await runCodex(this.config.codexCommand, [...args.slice(0, -1), ...modelArgs, ...effortArgs, "-"], prompt, {
+          cwd: tempDir,
+          env: { ...process.env, NO_COLOR: "1" },
+          timeout,
+          maxBuffer: 4 * 1024 * 1024
+        });
+        return await readCodexOutput(outputPath, stdout, stderr);
+      };
+      try {
+        return await run(this.config.codexModel);
+      } catch (error) {
+        // 지정한 모델이 계정에서 사라졌으면 기본 모델로 한 번 더 시도한다.
+        if (this.config.codexModel && /model_not_found|not supported/i.test(error instanceof Error ? error.message : "")) {
+          console.warn(`[market] ai model ${this.config.codexModel} unavailable, falling back to default`);
+          return await run(undefined);
+        }
+        throw error;
+      }
     } finally {
       await fs.rm(tempDir, { recursive: true, force: true });
     }
@@ -167,6 +217,9 @@ export class AiTrader {
 }
 
 function header(market: Market): string {
+  if (market === "CRYPTO") {
+    return "너는 업비트 원화마켓 코인을 4시간 캔들이 시작할 때(01·05·09·13·17·21시 KST) 사서 다음 캔들 시작에 파는 단타 트레이더다. 실제 돈이 아니라 가상 매매지만, 실전처럼 판단하고 근거를 남겨야 한다. 목표는 비용을 뺀 뒤 '상위 30개 전체'와 '비트코인만 보유' 기준선을 꾸준히 이기는 것이다. 파생·뉴스·김치 프리미엄 데이터는 받지 못한다.";
+  }
   return market === "KR"
     ? "너는 한국 주식·ETF를 15:15에 판단해서 15:30 종가에 사고, 다음 거래일 09:00 시가에 파는 단타 트레이더다. 실제 돈이 아니라 가상 매매지만, 실전처럼 판단하고 근거를 남겨야 한다. 목표는 비용을 뺀 뒤 '후보 전체를 산 기준선'을 꾸준히 이기는 것이다."
     : "너는 나스닥100 종목을 미국 마감 15분 전에 판단해서 종가에 사고, 다음 거래일 시가에 파는 단타 트레이더다. 실제 돈이 아니라 가상 매매지만, 실전처럼 판단하고 근거를 남겨야 한다. 목표는 비용을 뺀 뒤 '후보 전체를 산 기준선'을 꾸준히 이기는 것이다.";
@@ -176,16 +229,29 @@ function section(title: string, body: string): string {
   return `## ${title}\n${body}`;
 }
 
-async function knowledge(): Promise<string> {
+async function knowledge(market: Market): Promise<string> {
   try {
-    const text = await fs.readFile(KNOWLEDGE_PATH, "utf8");
+    const text = await fs.readFile(path.join(KNOWLEDGE_DIR, KNOWLEDGE_FILE[market]), "utf8");
     return text.trim() || "(아직 정리 전)";
   } catch {
     return "(아직 정리 전)";
   }
 }
 
-function candidateTable(candidates: Candidate[]): string {
+function shortlist(candidates: Candidate[]): Candidate[] {
+  if (candidates.length <= SHORTLIST_SIZE) return candidates;
+  const score = ({ features }: Candidate) =>
+    Math.abs(features.changeRate) + Math.max((features.volumeRatio ?? 1) - 1, 0) * 3;
+  const byValue = [...candidates].sort((a, b) => (b.features.tradingValue ?? 0) - (a.features.tradingValue ?? 0));
+  const picked = new Set<Candidate>(byValue.slice(0, 20));
+  for (const candidate of [...candidates].sort((a, b) => score(b) - score(a))) {
+    if (picked.size >= SHORTLIST_SIZE) break;
+    picked.add(candidate);
+  }
+  return candidates.filter((candidate) => picked.has(candidate));
+}
+
+function candidateTable(candidates: Candidate[], market: Market): string {
   const rows = candidates.map(({ item, features }) => [
     item.code,
     item.name.replace(/\|/g, "/"),
@@ -197,13 +263,15 @@ function candidateTable(candidates: Candidate[]): string {
     features.tradingValue === null ? "-" : formatValue(item.market, features.tradingValue)
   ].join("|"));
   return [
-    "열: 코드|이름|구분|오늘등락%|고저위치(0=저가,1=고가)|거래량비율(20일평균 대비, 지금까지)|5일수익률%|거래대금",
+    market === "CRYPTO"
+      ? "열: 코드|이름|구분|직전4시간%|24시간고저위치(0=저가,1=고가)|직전4시간거래량÷30칸평균|24시간수익률%|24시간거래대금"
+      : "열: 코드|이름|구분|오늘등락%|고저위치(0=저가,1=고가)|거래량비율(20일평균 대비, 지금까지)|5일수익률%|거래대금",
     ...rows
   ].join("\n");
 }
 
 function formatValue(market: Market, value: number): string {
-  return market === "KR" ? `${Math.round(value / 100_000_000)}억` : `$${Math.round(value / 1_000_000)}M`;
+  return market === "US" ? `$${Math.round(value / 1_000_000)}M` : `${Math.round(value / 100_000_000)}억`;
 }
 
 function journal(store: MarketStore, market: Market): string {
@@ -283,3 +351,10 @@ const reflectionSchema = {
   required: ["lessons"],
   properties: { lessons: { type: "string" } }
 };
+
+// "2026-11-22 09:00" 형식의 칸 키를 시간 단위로 옮긴다.
+function shiftSlot(slotKey: string, hours: number): string {
+  const date = new Date(`${slotKey.replace(" ", "T")}:00Z`);
+  date.setUTCHours(date.getUTCHours() + hours);
+  return `${date.toISOString().slice(0, 10)} ${date.toISOString().slice(11, 16)}`;
+}

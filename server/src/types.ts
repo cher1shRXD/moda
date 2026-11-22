@@ -44,13 +44,6 @@ export type DeviceTokenRecord = {
   updatedAt: string;
 };
 
-export type BudgetSettingsRecord = {
-  monthlyBudget: number;
-  // 이 시각 이전 거래는 계산에서 무시한다. 다시 시작하기를 누르면 그날 0시(KST)로 바뀐다.
-  trackingStartAt: string | null;
-  updatedAt: string;
-};
-
 export type BudgetMonthRecord = {
   month: string;
   budgetAmount: number;
@@ -61,10 +54,14 @@ export type BudgetMonthRecord = {
 
 export type TodaySnapshot = {
   isConfigured: boolean;
-  monthlyBudget: number;
+  // 첫 생활비 입금이 들어온 날 0시(KST). 그 전이면 null
   trackingStartAt: string | null;
   month: string;
   budgetAmount: number;
+  // deposit: 이번 달 생활비 입금 / provisional: 이번 달 입금 전이라 지난달 금액
+  budgetSource: "deposit" | "provisional";
+  depositAmount: number;
+  depositKeyword: string | null;
   addedAmount: number;
   spentThisMonth: number;
   remainingBudget: number;

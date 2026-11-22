@@ -84,29 +84,16 @@ struct BackendClient {
         )
     }
 
-    func updateTransactionClassification(id: UUID, flow: Transaction.Flow?, category: String?) async throws -> BackendTransaction {
-        try await send(
-            path: "/transactions/\(id.uuidString.lowercased())",
-            method: "PATCH",
-            body: TransactionClassificationPayload(flow: flow, category: category)
-        )
-    }
-
     func fetchMarketSimulation() async throws -> MarketSimulation {
         try await send(path: "/market/summary", method: "GET")
     }
 
+    func fetchCryptoOverview() async throws -> CryptoOverview {
+        try await send(path: "/crypto/overview", method: "GET")
+    }
+
     func fetchPortfolio() async throws -> Portfolio {
         try await send(path: "/portfolio", method: "GET")
-    }
-
-    func updateMonthlyBudget(_ amount: Int) async throws -> TodayBudget {
-        try await send(path: "/settings", method: "PUT", body: MonthlyBudgetPayload(monthlyBudget: amount))
-    }
-
-    /// 이전 기록을 무시하고 오늘부터 새로 계산한다.
-    func restartTracking(monthlyBudget: Int) async throws -> TodayBudget {
-        try await send(path: "/settings/restart", method: "POST", body: MonthlyBudgetPayload(monthlyBudget: monthlyBudget))
     }
 
     /// excluded: true면 지출 아님, false면 지출, nil이면 서버 자동 판단으로 되돌림
@@ -246,15 +233,6 @@ struct BackendDeviceToken: Decodable {
     let environment: String
     let createdAt: Date
     let updatedAt: Date
-}
-
-private struct TransactionClassificationPayload: Encodable {
-    let flow: Transaction.Flow?
-    let category: String?
-}
-
-private struct MonthlyBudgetPayload: Encodable {
-    let monthlyBudget: Int
 }
 
 private struct TransactionExcludedPayload: Encodable {

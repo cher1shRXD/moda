@@ -1,6 +1,6 @@
 // 네이버 증권 비공식 API에서 시세를 가져온다. 형식이 바뀌면 이 파일만 고치면 된다.
 
-export type Market = "KR" | "US";
+export type Market = "KR" | "US" | "CRYPTO";
 
 export type Quote = {
   market: Market;
@@ -32,7 +32,7 @@ export type UniverseItem = {
   market: Market;
   code: string;
   name: string;
-  group: "kospi200" | "etf" | "surge" | "ndx100";
+  group: "kospi200" | "etf" | "surge" | "ndx100" | "crypto";
   isLeveraged?: boolean;
   isInverse?: boolean;
 };

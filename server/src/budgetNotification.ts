@@ -117,7 +117,7 @@ export class BudgetNotificationService {
     const lastSentDate = this.database.getNotificationState(DAILY_SUMMARY_SENT_DATE_KEY);
     const current = this.snapshot();
 
-    if (lastSentDate === date) {
+    if (lastSentDate === date || !current.isConfigured) {
       return {
         alreadySent: true,
         date,

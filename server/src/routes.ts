@@ -39,7 +39,6 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
     return {
       balance: database.getBalance(),
-      settings: database.getBudgetSettings(),
       today: database.getToday(),
       transactions: database.listTransactionsWithCounting({
         from: query.from ? parseIsoDate(query.from, "from") : undefined,
@@ -81,8 +80,6 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   app.get("/today", async () => database.getToday());
 
-  app.get("/settings", async () => database.getBudgetSettings());
-
   app.get("/portfolio", async (_request, reply) => {
     if (!portfolio) {
       return reply.code(503).send({ error: "Service Unavailable", message: "Portfolio is not configured." });
@@ -113,21 +110,6 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         quantity: parseInteger(holding.quantity, `holdings[${index}].quantity`)
       };
     }));
-  });
-
-  app.put("/settings", async (request) => {
-    const body = asObject(request.body);
-    database.updateBudgetSettings({
-      monthlyBudget: parseInteger(body.monthlyBudget, "monthlyBudget")
-    });
-    return database.getToday();
-  });
-
-  // 이전 기록을 무시하고 오늘부터 새로 계산한다. 데이터는 지우지 않는다.
-  app.post("/settings/restart", async (request) => {
-    const body = asObject(request.body);
-    database.restartTracking(parseInteger(body.monthlyBudget, "monthlyBudget"));
-    return database.getToday();
   });
 
   app.get("/goals", async (request) => {

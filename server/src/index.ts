@@ -10,9 +10,10 @@ import { CodexCategorizationScheduler } from "./codexCategorizationScheduler.js"
 import { PortfolioBriefingScheduler, PortfolioService } from "./portfolio.js";
 import { MarketScheduler, MarketStore, SimulationService } from "./market/simulation.js";
 import { AiTrader } from "./market/aiTrader.js";
+import { CryptoSimulation } from "./market/crypto.js";
 
 const config = loadConfig();
-const database = new ModaDatabase(config.databasePath, { ownerName: config.ownerName });
+const database = new ModaDatabase(config.databasePath, { ownerName: config.ownerName, depositKeyword: config.budgetDepositKeyword });
 const apnsClient = new ApnsClient(config.apns);
 const spendingNotification = new BudgetNotificationService(database, apnsClient);
 const dailySpendingScheduler = new DailyBudgetScheduler(spendingNotification);
@@ -29,11 +30,15 @@ const portfolio = new PortfolioService(database, apnsClient);
 const portfolioScheduler = new PortfolioBriefingScheduler(portfolio);
 const marketStore = new MarketStore(config.marketDatabasePath);
 const simulation = new SimulationService(marketStore);
-simulation.attachAi(new AiTrader(marketStore, {
+const aiTrader = new AiTrader(marketStore, {
   enabled: config.aiTraderEnabled,
   codexCommand: config.categorization.codexCommand,
-  codexModel: config.categorization.codexModel
-}));
+  codexModel: config.aiModel,
+  reasoningEffort: config.aiReasoningEffort
+});
+simulation.attachAi(aiTrader);
+const crypto = new CryptoSimulation(marketStore, aiTrader);
+let cryptoTimer: NodeJS.Timeout | undefined;
 const marketScheduler = new MarketScheduler(simulation);
 const app = buildApp({ config, database, categorization, portfolio });
 
@@ -47,6 +52,9 @@ app.get("/market/trades", async (request) => {
     limit: query.limit ? Number(query.limit) : 500
   });
 });
+// 업비트 4시간 가상 매매
+app.get("/crypto/overview", async () => crypto.overview());
+app.post("/crypto/cycle", async () => crypto.runCycle());
 app.post("/market/jobs/:id", async (request) => {
   const params = request.params as { id: string };
   const body = request.body as { date?: unknown } | undefined;
@@ -92,6 +100,9 @@ dailySpendingScheduler.start();
 portfolioScheduler.start();
 if (config.marketSimulationEnabled) {
   marketScheduler.start();
+  cryptoTimer = setInterval(() => {
+    void crypto.tick().catch((error: unknown) => console.error(error));
+  }, 60_000);
 }
 if (config.categorization.enabled) {
   categorizationScheduler.start();
@@ -102,6 +113,7 @@ const shutdown = async () => {
   dailySpendingScheduler.stop();
   portfolioScheduler.stop();
   marketScheduler.stop();
+  if (cryptoTimer) clearInterval(cryptoTimer);
   marketStore.close();
   categorizationScheduler.stop();
   await app.close();

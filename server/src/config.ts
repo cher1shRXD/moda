@@ -8,7 +8,10 @@ export type ServerConfig = {
   marketDatabasePath: string;
   marketSimulationEnabled: boolean;
   aiTraderEnabled: boolean;
+  aiModel?: string;
+  aiReasoningEffort?: string;
   ownerName?: string;
+  budgetDepositKeyword: string;
   bankApi: {
     syncEnabled: boolean;
     syncIntervalMs: number;
@@ -76,7 +79,10 @@ export function loadConfig(): ServerConfig {
     ),
     marketSimulationEnabled: booleanEnv("MODA_MARKET_SIMULATION_ENABLED", true),
     aiTraderEnabled: booleanEnv("MODA_AI_TRADER_ENABLED", true),
+    aiModel: optionalEnv("MODA_AI_MODEL") ?? "gpt-5.6-luna",
+    aiReasoningEffort: optionalEnv("MODA_AI_REASONING_EFFORT") ?? "low",
     ownerName: optionalEnv("MODA_OWNER_NAME"),
+    budgetDepositKeyword: optionalEnv("MODA_BUDGET_DEPOSIT_KEYWORD") ?? "생활비",
     bankApi: {
       syncEnabled: booleanEnv("MODA_BANKAPI_SYNC_ENABLED", false),
       syncIntervalMs: numberEnv("MODA_BANKAPI_SYNC_INTERVAL_MS", 300_000),

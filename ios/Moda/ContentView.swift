@@ -10,12 +10,18 @@ struct ContentView: View {
     @State private var statusToast: StatusToast?
     @State private var statusToastID = UUID()
     @State private var startsNumberAnimation = false
-    @State private var showsBudgetSettings = false
-    @State private var selectedTab: AppTab = UserDefaults.standard.string(forKey: "ModaInitialTab") == "stocks" ? .stocks : .budget
+    @State private var selectedTab: AppTab = {
+        switch UserDefaults.standard.string(forKey: "ModaInitialTab") {
+        case "stocks": return .stocks
+        case "crypto": return .crypto
+        default: return .budget
+        }
+    }()
 
     private enum AppTab: Hashable {
         case budget
         case stocks
+        case crypto
     }
 
     var body: some View {
@@ -31,36 +37,20 @@ struct ContentView: View {
                     VStack(spacing: AifiTheme.Space.section) {
                         header
                             .staggeredEntrance(index: 0)
-                        if !showsSkeleton && !store.state.today.isConfigured {
-                            BudgetSetupCard { amount in
-                                store.restartTracking(monthlyBudget: amount)
-                            }
-                            .staggeredEntrance(index: 1)
+                        if showsSkeleton {
+                            todayHeroSkeleton
+                                .staggeredEntrance(index: 1)
+                            monthlyMetricsSkeleton
+                                .staggeredEntrance(index: 2)
+                        } else if store.state.today.isConfigured {
+                            todayHero
+                                .staggeredEntrance(index: 1)
+                            monthlyMetrics
+                                .staggeredEntrance(index: 2)
+                        } else {
+                            WaitingForDepositCard(keyword: store.state.today.depositKeyword ?? "생활비")
+                                .staggeredEntrance(index: 1)
                         }
-                        Group {
-                            if showsSkeleton {
-                                initialAllowanceSkeletonLine
-                            } else {
-                                initialAllowanceLine
-                            }
-                        }
-                            .staggeredEntrance(index: 1)
-                        Group {
-                            if showsSkeleton {
-                                todayHeroSkeleton
-                            } else {
-                                todayHero
-                            }
-                        }
-                            .staggeredEntrance(index: 2)
-                        Group {
-                            if showsSkeleton {
-                                monthlyMetricsSkeleton
-                            } else {
-                                monthlyMetrics
-                            }
-                        }
-                            .staggeredEntrance(index: 3)
                         Group {
                             if showsSkeleton {
                                 reportPanelSkeleton
@@ -70,9 +60,9 @@ struct ContentView: View {
                         }
                             .staggeredEntrance(index: 5)
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 18)
-                    .padding(.bottom, 32)
+                    .padding(.horizontal, AifiTheme.Space.gutter)
+                    .padding(.top, AifiTheme.Space.md)
+                    .padding(.bottom, AifiTheme.Space.xxl)
                 }
                 .background(AifiTheme.Color.background.ignoresSafeArea())
                 .navigationBarHidden(true)
@@ -82,21 +72,6 @@ struct ContentView: View {
                 }
                 .refreshable {
                     await refresh()
-                }
-                .sheet(isPresented: $showsBudgetSettings) {
-                    BudgetSettingsSheet(
-                        today: store.state.today,
-                        onSave: { amount in
-                            store.updateMonthlyBudget(amount)
-                            showsBudgetSettings = false
-                        },
-                        onRestart: { amount in
-                            store.restartTracking(monthlyBudget: amount)
-                            showsBudgetSettings = false
-                        }
-                    )
-                    .presentationDetents([.medium])
-                    .presentationDragIndicator(.visible)
                 }
                 .sheet(item: $calendarDaySheet) { sheet in
                     let totals = store.dailyTotals(on: sheet.date)
@@ -135,6 +110,23 @@ struct ContentView: View {
                 Label("주식", systemImage: "chart.line.uptrend.xyaxis")
             }
             .tag(AppTab.stocks)
+
+            NavigationStack {
+                CryptoScreen(
+                    overview: store.state.cryptoOverview,
+                    simulation: store.state.marketSimulation,
+                    isLoading: showsSkeleton
+                )
+                .background(AifiTheme.Color.background.ignoresSafeArea())
+                .navigationBarHidden(true)
+                .refreshable {
+                    await refresh()
+                }
+            }
+            .tabItem {
+                Label("코인", systemImage: "bitcoinsign.circle")
+            }
+            .tag(AppTab.crypto)
             }
             .onChange(of: store.remoteErrorMessage) { _, message in
                 guard let message else { return }
@@ -160,8 +152,8 @@ struct ContentView: View {
             if let statusToast {
                 VStack {
                     StatusToastView(toast: statusToast)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 64)
+                        .padding(.horizontal, AifiTheme.Space.lg)
+                        .padding(.top, AifiTheme.Space.xxl)
                     Spacer()
                 }
                 .transition(.move(edge: .top).combined(with: .opacity))
@@ -176,7 +168,7 @@ struct ContentView: View {
 
     private var header: some View {
         HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: AifiTheme.Space.xxs) {
                 Text("모다.")
                     .font(AifiTheme.Font.logo)
                     .fontWeight(.heavy)
@@ -184,14 +176,6 @@ struct ContentView: View {
             }
 
             Spacer()
-
-            Button {
-                showsBudgetSettings = true
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-            }
-            .buttonStyle(AifiIconButtonStyle())
-            .accessibilityLabel("생활비 설정")
         }
     }
 
@@ -261,11 +245,11 @@ struct ContentView: View {
         let usagePercent = "\(Int((usage * 100).rounded()))%"
 
         return ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 34, style: .continuous)
+            RoundedRectangle(cornerRadius: AifiTheme.Radius.card, style: .continuous)
                 .fill(AifiTheme.Color.heroGradient)
 
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: AifiTheme.Space.md) {
+                VStack(alignment: .leading, spacing: AifiTheme.Space.xs) {
                     Text("오늘 더 써도 괜찮은 금액")
                         .font(AifiTheme.Font.label)
                         .foregroundStyle(.white.opacity(0.72))
@@ -284,8 +268,6 @@ struct ContentView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Spacer(minLength: 22)
-
                 GeometryReader { proxy in
                     let fillWidth = min(proxy.size.width, max(8, proxy.size.width * usage))
 
@@ -302,7 +284,7 @@ struct ContentView: View {
                             Text(usagePercent)
                                 .font(AifiTheme.Font.microStrong)
                                 .foregroundStyle(.white.opacity(0.9))
-                                .padding(.trailing, 10)
+                                .padding(.trailing, AifiTheme.Space.sm)
                         }
 
                         HStack {
@@ -310,7 +292,7 @@ struct ContentView: View {
                             Text(usagePercent)
                                 .font(AifiTheme.Font.microStrong)
                                 .foregroundStyle(AifiTheme.Color.purple)
-                                .padding(.trailing, 10)
+                                .padding(.trailing, AifiTheme.Space.sm)
                         }
                         .mask(alignment: .leading) {
                             Rectangle()
@@ -320,10 +302,19 @@ struct ContentView: View {
                     .clipShape(Capsule())
                 }
                 .frame(height: 22)
+
+                HStack {
+                    Text("오늘 하루 예산")
+                    Spacer()
+                    Text(store.state.today.dailyAmount.wonText)
+                        .font(AifiTheme.Font.captionStrong)
+                        .foregroundStyle(.white)
+                }
+                .font(AifiTheme.Font.caption)
+                .foregroundStyle(.white.opacity(0.72))
             }
-            .padding(22)
+            .padding(AifiTheme.Space.card)
         }
-        .frame(minHeight: 184)
     }
 
     private func edgeFade(_ edge: VerticalEdge) -> some View {
@@ -332,40 +323,18 @@ struct ContentView: View {
             .blur(radius: edge == .top ? 5 : 8)
     }
 
-    private var initialAllowanceLine: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text("오늘 하루 예산")
-                .font(AifiTheme.Font.caption)
-                .foregroundStyle(AifiTheme.Color.muted)
-
-            Spacer()
-
-            CountUpText(value: store.state.today.dailyAmount)
-                .font(AifiTheme.Font.metric)
-                .foregroundStyle(AifiTheme.Color.text)
-        }
-    }
-
-    private var initialAllowanceSkeletonLine: some View {
-        HStack {
-            SkeletonBlock(width: 72, height: 15, cornerRadius: 8)
-            Spacer()
-            SkeletonBlock(width: 112, height: 20, cornerRadius: 10)
-        }
-    }
-
     private var todayHeroSkeleton: some View {
         ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 34, style: .continuous)
+            RoundedRectangle(cornerRadius: AifiTheme.Radius.card, style: .continuous)
                 .fill(AifiTheme.Color.heroGradient)
 
-            VStack(alignment: .leading, spacing: 20) {
-                SkeletonBlock(width: 44, height: 14, cornerRadius: 7, opacity: 0.28)
-                SkeletonBlock(width: 210, height: 56, cornerRadius: 18, opacity: 0.34)
+            VStack(alignment: .leading, spacing: AifiTheme.Space.lg) {
+                SkeletonBlock(width: 44, height: 14, cornerRadius: AifiTheme.Radius.small, opacity: 0.28)
+                SkeletonBlock(width: 210, height: 56, cornerRadius: AifiTheme.Radius.tile, opacity: 0.34)
                 Spacer(minLength: 22)
-                SkeletonBlock(height: 22, cornerRadius: 11, opacity: 0.28)
+                SkeletonBlock(height: 22, cornerRadius: AifiTheme.Radius.small, opacity: 0.28)
             }
-            .padding(22)
+            .padding(AifiTheme.Space.xl)
         }
         .frame(minHeight: 184)
     }
@@ -375,14 +344,14 @@ struct ContentView: View {
     }
 
     private var monthlyMetricsSkeleton: some View {
-        HStack(spacing: 10) {
-            SkeletonBlock(height: 72, cornerRadius: 18)
-            SkeletonBlock(height: 72, cornerRadius: 18)
+        HStack(spacing: AifiTheme.Space.sm) {
+            SkeletonBlock(height: 72, cornerRadius: AifiTheme.Radius.tile)
+            SkeletonBlock(height: 72, cornerRadius: AifiTheme.Radius.tile)
         }
     }
 
     private var reportPanel: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: AifiTheme.Space.lg) {
             HStack(alignment: .center) {
                 Text("가계부")
                     .font(AifiTheme.Font.title)
@@ -394,7 +363,6 @@ struct ContentView: View {
             }
 
             monthlyGraph
-                .padding(.bottom, 32)
             WeekCalendarStrip(
                 month: store.state.selectedMonth,
                 selectedDay: $selectedCalendarDay,
@@ -405,55 +373,46 @@ struct ContentView: View {
             ) { day in
                 calendarDaySheet = CalendarDaySheet(date: day)
             }
-            .padding(.bottom, 8)
-
-            CategorySpendingSection(
-                summaries: store.categorySpendingSummaries(for: store.state.selectedMonth),
-                onUpdateClassification: { transaction, flow, category in
-                    store.updateTransactionClassification(id: transaction.id, flow: flow, category: category)
-                }
-            )
         }
+        .cardSurface()
     }
 
     private var reportPanelSkeleton: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: AifiTheme.Space.lg) {
             HStack {
-                SkeletonBlock(width: 106, height: 22, cornerRadius: 9)
+                SkeletonBlock(width: 106, height: 22, cornerRadius: AifiTheme.Radius.small)
                 Spacer()
-                SkeletonBlock(width: 96, height: 32, cornerRadius: 16)
+                SkeletonBlock(width: 96, height: 32, cornerRadius: AifiTheme.Radius.tile)
             }
 
-            VStack(alignment: .leading, spacing: 18) {
-                SkeletonBlock(height: 190, cornerRadius: 24)
-                    .padding(.top, 16)
+            VStack(alignment: .leading, spacing: AifiTheme.Space.lg) {
+                SkeletonBlock(height: 190, cornerRadius: AifiTheme.Radius.card)
 
-                HStack(spacing: 22) {
-                    SkeletonBlock(height: 38, cornerRadius: 12)
+                HStack(spacing: AifiTheme.Space.xl) {
+                    SkeletonBlock(height: 38, cornerRadius: AifiTheme.Radius.tile)
                     Rectangle()
                         .fill(AifiTheme.Color.stroke)
                         .frame(width: 1, height: 34)
-                    SkeletonBlock(height: 38, cornerRadius: 12)
+                    SkeletonBlock(height: 38, cornerRadius: AifiTheme.Radius.tile)
                 }
             }
-            .padding(.bottom, 48)
 
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 7), spacing: 8) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: AifiTheme.Space.xs), count: 7), spacing: AifiTheme.Space.xs) {
                 ForEach(0..<35, id: \.self) { index in
-                    VStack(spacing: 7) {
-                        SkeletonBlock(width: 16, height: 11, cornerRadius: 5)
-                        SkeletonBlock(width: index % 4 == 0 ? 10 : 7, height: index % 4 == 0 ? 10 : 7, cornerRadius: 5)
+                    VStack(spacing: AifiTheme.Space.xs) {
+                        SkeletonBlock(width: 16, height: 11, cornerRadius: AifiTheme.Radius.small)
+                        SkeletonBlock(width: index % 4 == 0 ? 10 : 7, height: index % 4 == 0 ? 10 : 7, cornerRadius: AifiTheme.Radius.small)
                     }
                     .frame(height: 42)
                     .frame(maxWidth: .infinity)
                 }
             }
-            .padding(.bottom, 24)
         }
+        .cardSurface()
     }
 
     private var monthControl: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: AifiTheme.Space.xxs) {
             Button {
                 store.selectPreviousMonth()
             } label: {
@@ -477,7 +436,7 @@ struct ContentView: View {
     }
 
     private var monthlyGraph: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: AifiTheme.Space.lg) {
             ZStack {
                 Chart(monthSummaries) { summary in
                     AreaMark(
@@ -531,7 +490,6 @@ struct ContentView: View {
                 }
             }
             .frame(height: 190)
-            .padding(.top, 16)
 
             if hasComparisonMetrics {
                 comparisonSummary
@@ -549,7 +507,7 @@ struct ContentView: View {
         let current = store.state.today.months.first { $0.isCurrent }
         let delta = (current?.spentAmount ?? 0) - (last?.spentAmount ?? 0)
 
-        return HStack(spacing: 22) {
+        return HStack(spacing: AifiTheme.Space.xl) {
             if let last {
                 GraphMetric(
                     title: last.leftoverAmount >= 0 ? "지난달 남긴 돈" : "지난달 넘긴 돈",
@@ -596,8 +554,8 @@ private struct StocksScreen: View {
                     .staggeredEntrance(index: 0)
 
                 if isLoading {
-                    SkeletonBlock(height: 260, cornerRadius: 24)
-                    SkeletonBlock(height: 320, cornerRadius: 24)
+                    SkeletonBlock(height: 260, cornerRadius: AifiTheme.Radius.card)
+                    SkeletonBlock(height: 320, cornerRadius: AifiTheme.Radius.card)
                 } else {
                     if let portfolio, !portfolio.holdings.isEmpty {
                         PortfolioCard(portfolio: portfolio)
@@ -622,10 +580,118 @@ private struct StocksScreen: View {
                     }
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 18)
-            .padding(.bottom, 32)
+            .padding(.horizontal, AifiTheme.Space.gutter)
+            .padding(.top, AifiTheme.Space.md)
+            .padding(.bottom, AifiTheme.Space.xxl)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// 코인 탭: 업비트 원화마켓 현황과 4시간 가상 매매. 주식과 시장이 달라서 따로 본다.
+private struct CryptoScreen: View {
+    let overview: CryptoOverview?
+    let simulation: MarketSimulation?
+    let isLoading: Bool
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: AifiTheme.Space.section) {
+                Text("코인")
+                    .font(AifiTheme.Font.logo)
+                    .fontWeight(.heavy)
+                    .foregroundStyle(AifiTheme.Color.text)
+                    .staggeredEntrance(index: 0)
+
+                if isLoading {
+                    SkeletonBlock(height: 260, cornerRadius: AifiTheme.Radius.card)
+                    SkeletonBlock(height: 320, cornerRadius: AifiTheme.Radius.card)
+                } else {
+                    if let overview, !overview.coins.isEmpty {
+                        CryptoMarketCard(overview: overview)
+                            .staggeredEntrance(index: 1)
+                    }
+                    if let simulation {
+                        if let ai = simulation.strategies.first(where: { $0.isAi == true && $0.market == "CRYPTO" }) {
+                            AiTraderCard(strategy: ai, state: simulation.ai?.first { $0.market == "CRYPTO" })
+                                .staggeredEntrance(index: 2)
+                        }
+                        MarketSimulationCard(simulation: simulation, market: "CRYPTO")
+                            .staggeredEntrance(index: 3)
+                    }
+                }
+            }
+            .padding(.horizontal, AifiTheme.Space.gutter)
+            .padding(.top, AifiTheme.Space.md)
+            .padding(.bottom, AifiTheme.Space.xxl)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+private struct CryptoMarketCard: View {
+    let overview: CryptoOverview
+
+    var body: some View {
+        let majors = ["KRW-BTC", "KRW-ETH"].compactMap { code in overview.coins.first { $0.market == code } }
+        let breadth = overview.coins.filter { $0.changeRate24h > 0 }.count
+
+        StockCard(title: "업비트 시장", trailing: "24시간 · 거래대금 상위") {
+            HStack(spacing: AifiTheme.Space.sm) {
+                ForEach(majors, id: \.market) { coin in
+                    VStack(alignment: .leading, spacing: AifiTheme.Space.xxs) {
+                        Text(coin.name)
+                            .font(AifiTheme.Font.micro)
+                            .foregroundStyle(AifiTheme.Color.muted)
+                        Text(compactWon(coin.price))
+                            .font(AifiTheme.Font.metric)
+                            .foregroundStyle(AifiTheme.Color.text)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                        HStack(spacing: AifiTheme.Space.xxs) {
+                            Image(systemName: coin.changeRate24h >= 0 ? "arrowtriangle.up.fill" : "arrowtriangle.down.fill")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(stockTint(coin.changeRate24h))
+                            Text(signedPercent(coin.changeRate24h))
+                                .font(AifiTheme.Font.captionStrong)
+                                .foregroundStyle(AifiTheme.Color.text)
+                        }
+                    }
+                    .tileSurface()
+                }
+            }
+
+            // 상위 30개 중 오른 코인 비율
+            VStack(alignment: .leading, spacing: AifiTheme.Space.xs) {
+                HStack {
+                    Text("상위 \(overview.coins.count)개 중 상승")
+                        .font(AifiTheme.Font.microStrong)
+                        .foregroundStyle(AifiTheme.Color.muted)
+                    Spacer()
+                    Text("\(breadth)개")
+                        .font(AifiTheme.Font.captionStrong)
+                        .foregroundStyle(AifiTheme.Color.text)
+                }
+                GeometryReader { proxy in
+                    HStack(spacing: 2) {
+                        Capsule()
+                            .fill(AifiTheme.Color.stockUp)
+                            .frame(width: max(0, (proxy.size.width - 2) * Double(breadth) / Double(max(overview.coins.count, 1))))
+                        Capsule()
+                            .fill(AifiTheme.Color.stockDown)
+                    }
+                }
+                .frame(height: 8)
+            }
+
+            VStack(alignment: .leading, spacing: AifiTheme.Space.xs) {
+                Text("거래대금 상위 10개 · 24시간 등락")
+                    .font(AifiTheme.Font.microStrong)
+                    .foregroundStyle(AifiTheme.Color.muted)
+                DivergingBarList(items: overview.coins.prefix(10).map {
+                    DivergingBarList.Item(id: $0.market, label: $0.name + ($0.flagged ? " · 유의" : ""), value: $0.changeRate24h)
+                }, digits: 2)
+            }
         }
     }
 }
@@ -666,6 +732,31 @@ private func shortStockName(_ name: String) -> String {
 }
 
 /// 이름·값 한 줄 + 아래에 막대. 양수와 음수가 같은 눈금을 쓰고, 0 기준선 위치는 데이터 범위에 맞춘다.
+/// 모든 섹션은 같은 카드 표면을 쓴다. 카드 안에 또 카드를 넣지 않는다 (타일 한 단계까지만).
+private struct CardSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(AifiTheme.Space.card)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AifiTheme.Color.panel, in: RoundedRectangle(cornerRadius: AifiTheme.Radius.card, style: .continuous))
+    }
+}
+
+/// 카드 안의 한 단계 아래 표면
+private struct TileSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(AifiTheme.Space.sm)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AifiTheme.Color.panelSoft, in: RoundedRectangle(cornerRadius: AifiTheme.Radius.tile, style: .continuous))
+    }
+}
+
+private extension View {
+    func cardSurface() -> some View { modifier(CardSurface()) }
+    func tileSurface() -> some View { modifier(TileSurface()) }
+}
+
 private struct DivergingBarList: View {
     struct Item: Identifiable {
         let id: String
@@ -683,9 +774,9 @@ private struct DivergingBarList: View {
         let span = max(maxPositive + maxNegative, 0.0001)
         let zero = maxNegative / span
 
-        VStack(spacing: 12) {
+        VStack(spacing: AifiTheme.Space.sm) {
             ForEach(items) { item in
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: AifiTheme.Space.xxs) {
                     HStack {
                         Text(item.label)
                             .font(item.highlighted ? AifiTheme.Font.captionStrong : AifiTheme.Font.caption)
@@ -732,7 +823,7 @@ private struct StockCard<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: AifiTheme.Space.md) {
             HStack(alignment: .firstTextBaseline) {
                 Text(title)
                     .font(AifiTheme.Font.title)
@@ -746,9 +837,7 @@ private struct StockCard<Content: View>: View {
             }
             content
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AifiTheme.Color.panel, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .cardSurface()
     }
 }
 
@@ -759,11 +848,11 @@ private struct DeltaTile: View {
     let rate: Double
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: AifiTheme.Space.xs) {
             Text(title)
                 .font(AifiTheme.Font.micro)
                 .foregroundStyle(AifiTheme.Color.muted)
-            HStack(spacing: 4) {
+            HStack(spacing: AifiTheme.Space.xxs) {
                 Image(systemName: amount > 0 ? "arrowtriangle.up.fill" : amount < 0 ? "arrowtriangle.down.fill" : "minus")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(stockTint(amount))
@@ -775,9 +864,7 @@ private struct DeltaTile: View {
                 .font(AifiTheme.Font.micro)
                 .foregroundStyle(AifiTheme.Color.muted)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(AifiTheme.Color.panelSoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .tileSurface()
         .accessibilityElement(children: .combine)
     }
 }
@@ -787,7 +874,7 @@ private struct PortfolioCard: View {
 
     var body: some View {
         StockCard(title: "보유 종목", trailing: statusText) {
-            HStack(alignment: .center, spacing: 18) {
+            HStack(alignment: .center, spacing: AifiTheme.Space.lg) {
                 ZStack {
                     Chart(Array(portfolio.holdings.enumerated()), id: \.element.code) { index, holding in
                         SectorMark(
@@ -800,7 +887,7 @@ private struct PortfolioCard: View {
                     }
                     .chartLegend(.hidden)
 
-                    VStack(spacing: 2) {
+                    VStack(spacing: AifiTheme.Space.xxs) {
                         Text("평가")
                             .font(AifiTheme.Font.micro)
                             .foregroundStyle(AifiTheme.Color.muted)
@@ -813,13 +900,13 @@ private struct PortfolioCard: View {
                 .frame(width: 128, height: 128)
                 .accessibilityLabel("평가금액 \(Int(portfolio.valueAmount).wonText)")
 
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: AifiTheme.Space.sm) {
                     ForEach(Array(portfolio.holdings.enumerated()), id: \.element.code) { index, holding in
-                        HStack(spacing: 8) {
+                        HStack(spacing: AifiTheme.Space.xs) {
                             Circle()
                                 .fill(HoldingPalette.color(index))
                                 .frame(width: 9, height: 9)
-                            VStack(alignment: .leading, spacing: 1) {
+                            VStack(alignment: .leading, spacing: AifiTheme.Space.xxs) {
                                 Text(shortStockName(holding.name))
                                     .font(AifiTheme.Font.captionStrong)
                                     .foregroundStyle(AifiTheme.Color.text)
@@ -834,12 +921,12 @@ private struct PortfolioCard: View {
                 }
             }
 
-            HStack(spacing: 10) {
+            HStack(spacing: AifiTheme.Space.sm) {
                 DeltaTile(title: "오늘", amount: Double(portfolio.dayChangeAmount), rate: portfolio.dayChangeRate)
                 DeltaTile(title: "전체 수익", amount: portfolio.profitAmount, rate: portfolio.profitRate)
             }
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: AifiTheme.Space.xs) {
                 Text("종목별 수익률")
                     .font(AifiTheme.Font.microStrong)
                     .foregroundStyle(AifiTheme.Color.muted)
@@ -867,17 +954,19 @@ private struct PortfolioCard: View {
 /// 쌓인 밤 수를 잡음(100밤)·판단 가능(500밤) 기준선과 함께 보여준다.
 private struct DataCollectionGauge: View {
     let nights: Int
-    private let target = 500.0
-    private let noiseLine = 100.0
+    // 주식: 500밤·100밤 / 코인: 4시간 칸 2,000회·540회 (리서치의 최소 표본)
+    var target = 500.0
+    var noiseLine = 100.0
+    var unit = "밤"
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: AifiTheme.Space.xs) {
             HStack(alignment: .firstTextBaseline) {
                 Text("쌓인 데이터")
                     .font(AifiTheme.Font.microStrong)
                     .foregroundStyle(AifiTheme.Color.muted)
                 Spacer()
-                Text("\(nights)밤 / 500밤")
+                Text("\(nights)\(unit) / \(Int(target).formatted())\(unit)")
                     .font(AifiTheme.Font.captionStrong)
                     .foregroundStyle(AifiTheme.Color.text)
             }
@@ -898,7 +987,7 @@ private struct DataCollectionGauge: View {
             .frame(height: 10)
 
             GeometryReader { proxy in
-                Text("100밤까지는 잡음")
+                Text("\(Int(noiseLine))\(unit)까지는 잡음")
                     .font(AifiTheme.Font.micro)
                     .foregroundStyle(AifiTheme.Color.muted)
                     .fixedSize()
@@ -907,7 +996,7 @@ private struct DataCollectionGauge: View {
             .frame(height: 14)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("쌓인 데이터 \(nights)밤, 판단에 필요한 500밤 중")
+        .accessibilityLabel("쌓인 데이터 \(nights)\(unit), 판단에 필요한 \(Int(target))\(unit) 중")
     }
 }
 
@@ -933,20 +1022,20 @@ private struct AiTraderCard: View {
             }
 
             if strategy.latestPicks.isEmpty {
-                Text("다음 장 마감 15분 전에 첫 종목을 골라요.")
+                Text(strategy.market == "CRYPTO" ? "다음 4시간 칸이 시작되면 첫 코인을 골라요." : "다음 장 마감 15분 전에 첫 종목을 골라요.")
                     .font(AifiTheme.Font.caption)
                     .foregroundStyle(AifiTheme.Color.muted)
             } else {
-                VStack(spacing: 12) {
+                VStack(spacing: AifiTheme.Space.sm) {
                     ForEach(strategy.latestPicks) { pick in
                         AiPickRow(pick: pick)
                     }
                 }
 
                 DisclosureGroup(isExpanded: $showsReasons) {
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: AifiTheme.Space.sm) {
                         ForEach(strategy.latestPicks) { pick in
-                            VStack(alignment: .leading, spacing: 3) {
+                            VStack(alignment: .leading, spacing: AifiTheme.Space.xxs) {
                                 Text(shortStockName(pick.name))
                                     .font(AifiTheme.Font.microStrong)
                                     .foregroundStyle(AifiTheme.Color.text)
@@ -957,7 +1046,7 @@ private struct AiTraderCard: View {
                             }
                         }
                     }
-                    .padding(.top, 8)
+                    .padding(.top, AifiTheme.Space.xs)
                 } label: {
                     Text("고른 이유")
                         .font(AifiTheme.Font.captionStrong)
@@ -970,7 +1059,7 @@ private struct AiTraderCard: View {
                     .font(AifiTheme.Font.micro)
                     .foregroundStyle(AifiTheme.Color.muted)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 8)
+                    .padding(.top, AifiTheme.Space.xs)
             } label: {
                 Text("교훈 메모")
                     .font(AifiTheme.Font.captionStrong)
@@ -985,9 +1074,9 @@ private struct AiPickRow: View {
     let pick: MarketSimulation.Pick
 
     var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
+        HStack(spacing: AifiTheme.Space.sm) {
+            VStack(alignment: .leading, spacing: AifiTheme.Space.xs) {
+                HStack(spacing: AifiTheme.Space.xs) {
                     Text(shortStockName(pick.name))
                         .font(AifiTheme.Font.captionStrong)
                         .foregroundStyle(AifiTheme.Color.text)
@@ -997,7 +1086,7 @@ private struct AiPickRow: View {
                         Text(pick.isInverse ? "인버스" : "레버리지")
                             .font(AifiTheme.Font.microStrong)
                             .foregroundStyle(AifiTheme.Color.muted)
-                            .padding(.horizontal, 6)
+                            .padding(.horizontal, AifiTheme.Space.xs)
                             .padding(.vertical, 2)
                             .background(AifiTheme.Color.panelSoft, in: Capsule())
                     }
@@ -1019,8 +1108,8 @@ private struct AiPickRow: View {
             Text(resultText)
                 .font(AifiTheme.Font.captionStrong)
                 .foregroundStyle(pick.netReturn == nil ? AifiTheme.Color.muted : AifiTheme.Color.text)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                .padding(.horizontal, AifiTheme.Space.sm)
+                .padding(.vertical, AifiTheme.Space.xs)
                 .background(resultBackground, in: Capsule())
                 .frame(minWidth: 76, alignment: .trailing)
         }
@@ -1052,7 +1141,11 @@ private struct MarketSimulationCard: View {
 
     var body: some View {
         StockCard(title: "전략 성적", trailing: "비용 차감 · 가상 매매") {
-            DataCollectionGauge(nights: items.map(\.dayCount).max() ?? 0)
+            if market == "CRYPTO" {
+                DataCollectionGauge(nights: items.map(\.dayCount).max() ?? 0, target: 2000, noiseLine: 540, unit: "회")
+            } else {
+                DataCollectionGauge(nights: items.map(\.dayCount).max() ?? 0)
+            }
 
             curveChart
 
@@ -1064,16 +1157,16 @@ private struct MarketSimulationCard: View {
     @ViewBuilder
     private var curveChart: some View {
         let series = curveSeries
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: AifiTheme.Space.xs) {
             Text("누적 수익")
                 .font(AifiTheme.Font.microStrong)
                 .foregroundStyle(AifiTheme.Color.muted)
 
             if series.allSatisfy({ $0.points.count < 2 }) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    RoundedRectangle(cornerRadius: AifiTheme.Radius.tile, style: .continuous)
                         .fill(AifiTheme.Color.panelSoft)
-                    VStack(spacing: 6) {
+                    VStack(spacing: AifiTheme.Space.xs) {
                         Image(systemName: "chart.line.uptrend.xyaxis")
                             .font(.system(size: 22, weight: .semibold))
                             .foregroundStyle(AifiTheme.Color.muted)
@@ -1128,7 +1221,7 @@ private struct MarketSimulationCard: View {
             .sorted { ($0.cumulativeNetReturn ?? 0) > ($1.cumulativeNetReturn ?? 0) }
         let waiting = items.count - ranked.count
 
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: AifiTheme.Space.xs) {
             Text("전략 순위")
                 .font(AifiTheme.Font.microStrong)
                 .foregroundStyle(AifiTheme.Color.muted)
@@ -1145,7 +1238,7 @@ private struct MarketSimulationCard: View {
             }
 
             if waiting > 0 {
-                HStack(spacing: 6) {
+                HStack(spacing: AifiTheme.Space.xs) {
                     ForEach(0..<waiting, id: \.self) { _ in
                         Capsule()
                             .fill(AifiTheme.Color.panelSoft)
@@ -1200,15 +1293,25 @@ private struct BudgetPaceCard: View {
         let paceRatio = elapsedRatio
         let isAhead = spentRatio > paceRatio + 0.02
 
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: AifiTheme.Space.sm) {
             HStack(alignment: .firstTextBaseline) {
                 Text("이번 달 생활비")
-                    .font(AifiTheme.Font.captionStrong)
+                    .font(AifiTheme.Font.title)
                     .foregroundStyle(AifiTheme.Color.text)
                 Spacer()
                 Text("\(today.remainingDays)일 남음")
                     .font(AifiTheme.Font.micro)
                     .foregroundStyle(AifiTheme.Color.muted)
+            }
+
+            Label {
+                Text(sourceText)
+                    .font(AifiTheme.Font.micro)
+                    .foregroundStyle(AifiTheme.Color.muted)
+            } icon: {
+                Image(systemName: sourceIcon)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(today.budgetSource == "deposit" ? AifiTheme.Color.purple : AifiTheme.Color.muted)
             }
 
             GeometryReader { proxy in
@@ -1217,23 +1320,23 @@ private struct BudgetPaceCard: View {
                     Capsule().fill(AifiTheme.Color.panelSoft)
                     Capsule()
                         .fill(spentRatio > 1 ? AifiTheme.Color.danger : AifiTheme.Color.purple)
-                        .frame(width: max(8, width * min(spentRatio, 1)))
+                        .frame(width: max(12, width * min(spentRatio, 1)))
                     // 오늘까지 고르게 썼다면 여기까지
                     Rectangle()
                         .fill(AifiTheme.Color.text)
-                        .frame(width: 2, height: 26)
+                        .frame(width: 2, height: 20)
                         .offset(x: min(max(width * paceRatio - 1, 0), width - 2))
                 }
             }
-            .frame(height: 18)
+            .frame(height: 12)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("이번 달 생활비 \(Int((spentRatio * 100).rounded()))% 사용, 기간은 \(Int((paceRatio * 100).rounded()))% 지남")
 
-            HStack(spacing: 14) {
+            HStack(spacing: AifiTheme.Space.md) {
                 legend(color: spentRatio > 1 ? AifiTheme.Color.danger : AifiTheme.Color.purple, title: "쓴 돈", value: today.spentThisMonth.wonText)
                 legend(color: AifiTheme.Color.panelSoft, title: today.remainingBudget >= 0 ? "남은 돈" : "넘긴 돈", value: abs(today.remainingBudget).wonText)
                 Spacer(minLength: 0)
-                HStack(spacing: 4) {
+                HStack(spacing: AifiTheme.Space.xxs) {
                     Rectangle().fill(AifiTheme.Color.text).frame(width: 2, height: 10)
                     Text("오늘 기준")
                         .font(AifiTheme.Font.micro)
@@ -1241,7 +1344,7 @@ private struct BudgetPaceCard: View {
                 }
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: AifiTheme.Space.xs) {
                 Image(systemName: today.projectedLeftover >= 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .foregroundStyle(today.projectedLeftover >= 0 ? AifiTheme.Color.purple : AifiTheme.Color.danger)
                 Text(today.projectedLeftover >= 0
@@ -1256,20 +1359,38 @@ private struct BudgetPaceCard: View {
                         .foregroundStyle(AifiTheme.Color.danger)
                 }
             }
-            .padding(12)
-            .background(AifiTheme.Color.panelSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .tileSurface()
         }
-        .padding(18)
-        .background(AifiTheme.Color.panel, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .cardSurface()
+    }
+
+    private var sourceText: String {
+        let keyword = today.depositKeyword ?? "생활비"
+        switch today.budgetSource {
+        case "deposit":
+            var text = "'\(keyword)' 입금 \((today.depositAmount ?? 0).wonText) 기준"
+            if today.addedAmount > 0 { text += " + 추가 \(today.addedAmount.wonText)" }
+            return text
+        default:
+            return "아직 '\(keyword)' 입금 전이라 지난달 \(today.budgetAmount.wonText) 기준"
+        }
+    }
+
+    private var sourceIcon: String {
+        switch today.budgetSource {
+        case "deposit": return "arrow.down.circle.fill"
+        case "provisional": return "clock"
+        default: return "pencil"
+        }
     }
 
     private func legend(color: Color, title: String, value: String) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: AifiTheme.Space.xs) {
             Circle()
                 .fill(color)
                 .overlay(Circle().stroke(AifiTheme.Color.muted, lineWidth: 1))
                 .frame(width: 8, height: 8)
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: AifiTheme.Space.xxs) {
                 Text(title)
                     .font(AifiTheme.Font.micro)
                     .foregroundStyle(AifiTheme.Color.muted)
@@ -1295,112 +1416,28 @@ private struct BudgetPaceCard: View {
     }
 }
 
-private struct BudgetSetupCard: View {
-    let onStart: (Int) -> Void
-    @State private var amountText = ""
+/// 첫 생활비 입금 전 화면. 금액을 입력받지 않고, 입금이 들어오면 자동으로 시작한다.
+private struct WaitingForDepositCard: View {
+    let keyword: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("한 달 생활비를 정해주세요")
-                .font(AifiTheme.Font.title)
-                .foregroundStyle(AifiTheme.Color.text)
+        VStack(alignment: .leading, spacing: AifiTheme.Space.md) {
+            Image(systemName: "arrow.down.circle")
+                .font(.system(size: 28, weight: .semibold))
+                .foregroundStyle(AifiTheme.Color.purple)
 
-            Text("이 계좌에서 한 달 동안 쓸 금액이에요. 오늘부터 새로 시작하고, 이번 달은 남은 날만큼만 나눠요. 이전 기록은 계산에 쓰지 않아요.")
-                .font(AifiTheme.Font.caption)
-                .foregroundStyle(AifiTheme.Color.muted)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: AifiTheme.Space.xs) {
+                Text("첫 생활비를 기다리고 있어요")
+                    .font(AifiTheme.Font.title)
+                    .foregroundStyle(AifiTheme.Color.text)
 
-            BudgetAmountField(amountText: $amountText)
-
-            Button("오늘부터 시작") {
-                onStart(Int(amountText) ?? 0)
-            }
-            .buttonStyle(AifiActionButtonStyle(kind: .filled))
-            .disabled((Int(amountText) ?? 0) <= 0)
-        }
-        .padding(20)
-        .background(AifiTheme.Color.panel, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-    }
-}
-
-private struct BudgetSettingsSheet: View {
-    let today: TodayBudget
-    let onSave: (Int) -> Void
-    let onRestart: (Int) -> Void
-    @State private var amountText: String
-
-    init(today: TodayBudget, onSave: @escaping (Int) -> Void, onRestart: @escaping (Int) -> Void) {
-        self.today = today
-        self.onSave = onSave
-        self.onRestart = onRestart
-        _amountText = State(initialValue: today.monthlyBudget > 0 ? String(today.monthlyBudget) : "")
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("한 달 생활비")
-                .font(AifiTheme.Font.title)
-                .foregroundStyle(AifiTheme.Color.text)
-
-            BudgetAmountField(amountText: $amountText)
-
-            if let start = today.trackingStartAt {
-                Text("\(start.formatted(.dateTime.year().month().day()))부터 계산하고 있어요.")
+                Text("주거래 통장에서 받는분 메모를 '\(keyword)'로 보내면, 들어온 날부터 기록을 시작해요. 그 금액이 그달 생활비가 돼요.")
                     .font(AifiTheme.Font.caption)
                     .foregroundStyle(AifiTheme.Color.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-
-            Button("금액만 바꾸기") {
-                onSave(amount)
-            }
-            .buttonStyle(AifiActionButtonStyle(kind: .filled))
-            .disabled(amount <= 0)
-
-            Button("오늘부터 다시 시작") {
-                onRestart(amount)
-            }
-            .buttonStyle(AifiActionButtonStyle(kind: .plain))
-            .disabled(amount <= 0)
-
-            Text("다시 시작하면 오늘 이전 거래는 계산에서 빠져요. 기록은 지우지 않아요.")
-                .font(AifiTheme.Font.micro)
-                .foregroundStyle(AifiTheme.Color.muted)
         }
-        .padding(.horizontal, 22)
-        .padding(.top, 32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(AifiTheme.Color.background)
-        .preferredColorScheme(.dark)
-    }
-
-    private var amount: Int {
-        Int(amountText) ?? 0
-    }
-}
-
-private struct BudgetAmountField: View {
-    @Binding var amountText: String
-
-    var body: some View {
-        HStack {
-            TextField("예: 1200000", text: $amountText)
-                .keyboardType(.numberPad)
-                .font(AifiTheme.Font.metric)
-                .foregroundStyle(AifiTheme.Color.text)
-                .onChange(of: amountText) { _, value in
-                    let digits = value.filter(\.isNumber)
-                    if digits != value {
-                        amountText = digits
-                    }
-                }
-
-            Text("원")
-                .font(AifiTheme.Font.label)
-                .foregroundStyle(AifiTheme.Color.muted)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .background(AifiTheme.Color.panelSoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .cardSurface()
     }
 }
 
@@ -1422,8 +1459,8 @@ private struct DailySpendingView: View {
         let netChange = income - expense
 
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: AifiTheme.Space.lg) {
+                VStack(alignment: .leading, spacing: AifiTheme.Space.xs) {
                     Text(date.formatted(.dateTime.month().day()))
                         .font(AifiTheme.Font.captionStrong)
                         .foregroundStyle(AifiTheme.Color.muted)
@@ -1437,26 +1474,26 @@ private struct DailySpendingView: View {
                     .font(AifiTheme.Font.sheetAmount)
                     .foregroundStyle(AifiTheme.Color.purple)
 
-                VStack(spacing: 12) {
+                VStack(spacing: AifiTheme.Space.sm) {
                     DailyAmountRow(title: "출금", amount: expense)
                     DailyAmountRow(title: "입금", amount: income)
                 }
                 .padding(.top, 2)
 
                 if !transactions.isEmpty {
-                    VStack(spacing: 28) {
+                    VStack(spacing: AifiTheme.Space.xxl) {
                         ForEach(transactions) { transaction in
                             DailyTransactionRow(transaction: transaction) { excluded in
                                 onSetExcluded(transaction, excluded)
                             }
                         }
                     }
-                    .padding(.top, 28)
+                    .padding(.top, AifiTheme.Space.xxl)
                 }
             }
-            .padding(.horizontal, 22)
-            .padding(.top, 40)
-            .padding(.bottom, 18)
+            .padding(.horizontal, AifiTheme.Space.gutter)
+            .padding(.top, AifiTheme.Space.xxl)
+            .padding(.bottom, AifiTheme.Space.lg)
         }
         .safeAreaPadding(.bottom, 18)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1470,15 +1507,15 @@ private struct DailyTransactionRow: View {
     let onSetExcluded: (Bool?) -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 16) {
-            VStack(alignment: .leading, spacing: 10) {
+        HStack(alignment: .top, spacing: AifiTheme.Space.md) {
+            VStack(alignment: .leading, spacing: AifiTheme.Space.sm) {
                 Text(transaction.title)
                     .font(AifiTheme.Font.transactionTitle)
                     .foregroundStyle(AifiTheme.Color.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.72)
 
-                HStack(spacing: 8) {
+                HStack(spacing: AifiTheme.Space.xs) {
                     Text(transaction.date.formatted(.dateTime.hour().minute()))
                         .font(AifiTheme.Font.transactionMeta)
                         .foregroundStyle(AifiTheme.Color.muted)
@@ -1489,7 +1526,7 @@ private struct DailyTransactionRow: View {
 
             Spacer(minLength: 16)
 
-            VStack(alignment: .trailing, spacing: 10) {
+            VStack(alignment: .trailing, spacing: AifiTheme.Space.sm) {
                 Text(amountText)
                     .font(AifiTheme.Font.transactionAmount)
                     .foregroundStyle(transaction.kind == .income ? AifiTheme.Color.purple : AifiTheme.Color.text)
@@ -1510,8 +1547,8 @@ private struct DailyTransactionRow: View {
     private var countingMenu: some View {
         Menu {
             if transaction.kind == .expense {
-                Button("쓴 돈에 포함") { onSetExcluded(false) }
-                Button("쓴 돈에서 빼기 (내 계좌 이동 등)") { onSetExcluded(true) }
+                Button("소비") { onSetExcluded(false) }
+                Button("소비에서 제외") { onSetExcluded(true) }
             } else {
                 Button("이번 달 생활비에 더하기") { onSetExcluded(false) }
                 Button("생활비에 안 더하기") { onSetExcluded(true) }
@@ -1520,15 +1557,15 @@ private struct DailyTransactionRow: View {
                 Button("자동으로 판단") { onSetExcluded(nil) }
             }
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: AifiTheme.Space.xxs) {
                 Text(countingLabel)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8, weight: .bold))
             }
             .font(AifiTheme.Font.microStrong)
             .foregroundStyle(highlightsCounting ? AifiTheme.Color.purple : AifiTheme.Color.muted)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .padding(.horizontal, AifiTheme.Space.xs)
+            .padding(.vertical, AifiTheme.Space.xxs)
             .background(AifiTheme.Color.panelSoft.opacity(0.8), in: Capsule())
         }
         .menuOrder(.fixed)
@@ -1537,15 +1574,15 @@ private struct DailyTransactionRow: View {
 
     private var countingLabel: String {
         switch (transaction.kind, transaction.countsTowardBudget) {
-        case (.expense, true): return "쓴 돈"
-        case (.income, true): return "생활비 추가"
+        case (.expense, true): return "소비"
+        case (.income, true): return transaction.autoReason == "budget" && transaction.excluded == nil ? "생활비" : "생활비 추가"
         case (.income, false) where transaction.autoReason == "refund": return "취소·환불"
         case (.income, false): return "계산 안 함"
         case (.expense, false):
             switch transaction.autoReason {
             case "owner": return "내 계좌 이동"
             case "refund": return "취소됨"
-            default: return "안 셈"
+            default: return "소비에서 제외"
             }
         }
     }
@@ -1565,347 +1602,6 @@ private struct DailyTransactionRow: View {
 
     private var balanceText: String? {
         transaction.bankApi?.objectValue?["balance"]?.numberValue.map { Int($0).wonText }
-    }
-}
-
-private struct CategorySpendingSection: View {
-    let summaries: [CategorySpendingSummary]
-    let onUpdateClassification: (Transaction, Transaction.Flow, String?) -> Void
-    @State private var expandedCategories: Set<String> = []
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if summaries.isEmpty {
-                Text("이번달 흐름 없음")
-                    .font(AifiTheme.Font.captionStrong)
-                    .foregroundStyle(AifiTheme.Color.muted)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 18)
-            } else {
-                VStack(alignment: .leading, spacing: 18) {
-                    let unclassifiedSummaries = summaries.filter { $0.flow == nil }
-                    if !unclassifiedSummaries.isEmpty {
-                        CategorySummaryFlowSection(
-                            title: "미분류",
-                            summaries: unclassifiedSummaries,
-                            expandedCategories: $expandedCategories,
-                            onUpdateClassification: onUpdateClassification
-                        )
-                    }
-
-                    ForEach(Transaction.Flow.allCases, id: \.self) { flow in
-                        let flowSummaries = summaries.filter { $0.flow == flow }
-                        if !flowSummaries.isEmpty {
-                            CategorySummaryFlowSection(
-                                title: flow.title,
-                                summaries: flowSummaries,
-                                expandedCategories: $expandedCategories,
-                                onUpdateClassification: onUpdateClassification
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        .padding(.bottom, 28)
-    }
-
-    private func toggle(_ id: String) {
-        if expandedCategories.contains(id) {
-            expandedCategories.remove(id)
-        } else {
-            expandedCategories.insert(id)
-        }
-    }
-}
-
-private struct CategorySummaryFlowSection: View {
-    let title: String
-    let summaries: [CategorySpendingSummary]
-    @Binding var expandedCategories: Set<String>
-    let onUpdateClassification: (Transaction, Transaction.Flow, String?) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(AifiTheme.Font.microStrong)
-                .foregroundStyle(AifiTheme.Color.muted)
-                .padding(.leading, 2)
-
-            ForEach(summaries) { summary in
-                CategorySpendingGroup(
-                    summary: summary,
-                    isExpanded: expandedCategories.contains(summary.id),
-                    onToggle: {
-                        withAnimation(.snappy(duration: 0.22)) {
-                            if expandedCategories.contains(summary.id) {
-                                expandedCategories.remove(summary.id)
-                            } else {
-                                expandedCategories.insert(summary.id)
-                            }
-                        }
-                    },
-                    onUpdateClassification: onUpdateClassification
-                )
-            }
-        }
-    }
-}
-
-private struct CategorySpendingGroup: View {
-    let summary: CategorySpendingSummary
-    let isExpanded: Bool
-    let onToggle: () -> Void
-    let onUpdateClassification: (Transaction, Transaction.Flow, String?) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button(action: onToggle) {
-                HStack(alignment: .center, spacing: 12) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(AifiTheme.Color.muted)
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                        .frame(width: 16, height: 16)
-
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 7) {
-                            CategoryAssetIcon(category: summary.category)
-
-                            Text(summary.category)
-                                .font(AifiTheme.Font.label)
-                                .foregroundStyle(AifiTheme.Color.text)
-                                .lineLimit(1)
-                        }
-
-                        Text("\(summary.transactions.count)건 · \(averageText)")
-                            .font(AifiTheme.Font.micro)
-                            .foregroundStyle(AifiTheme.Color.muted)
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 10)
-
-                    VStack(alignment: .trailing, spacing: 5) {
-                        Text(amountText)
-                            .font(AifiTheme.Font.label)
-                            .foregroundStyle(amountColor)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.78)
-
-                        Text(comparisonText)
-                            .font(AifiTheme.Font.micro)
-                            .foregroundStyle(comparisonColor)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.74)
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 13)
-
-            if isExpanded {
-                VStack(spacing: 2) {
-                    ForEach(summary.transactions) { transaction in
-                        CategoryTransactionRow(
-                            transaction: transaction
-                        ) { flow, category in
-                            onUpdateClassification(transaction, flow, category)
-                        }
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.bottom, 12)
-                .clipped()
-                .transition(.opacity)
-            }
-        }
-        .background(AifiTheme.Color.panelSoft.opacity(isExpanded ? 0.92 : 0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-
-    private var averageText: String {
-        guard let averageAmount = summary.averageAmount else {
-            return "월평균 없음"
-        }
-
-        if averageAmount < 0 {
-            return "월평균 \(abs(averageAmount).wonText) 들어옴"
-        }
-
-        return "월평균 \(averageAmount.wonText) 사용"
-    }
-
-    private var comparisonText: String {
-        guard let difference = summary.differenceFromAverage else {
-            return "비교 대기"
-        }
-
-        if difference == 0 {
-            return "평균과 같음"
-        }
-
-        return difference > 0
-            ? "평균보다 \(difference.wonText) 높음"
-            : "평균보다 \(abs(difference).wonText) 낮음"
-    }
-
-    private var comparisonColor: Color {
-        guard let difference = summary.differenceFromAverage else {
-            return AifiTheme.Color.muted
-        }
-
-        return difference > 0 ? AifiTheme.Color.danger : AifiTheme.Color.purple
-    }
-
-    private var amountText: String {
-        if summary.amount < 0 {
-            return "\(abs(summary.amount).wonText) 들어옴"
-        }
-
-        return "\(summary.amount.wonText) 사용"
-    }
-
-    private var amountColor: Color {
-        summary.amount < 0 ? AifiTheme.Color.purple : AifiTheme.Color.text
-    }
-}
-
-private struct CategoryAssetIcon: View {
-    let category: String
-
-    var body: some View {
-        if let assetName = TransactionCategoryMenu.iconAssetName(for: category),
-           let image = UIImage(named: assetName) {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 22, height: 22)
-                .accessibilityHidden(true)
-        }
-    }
-}
-
-private struct CategoryTransactionRow: View {
-    let transaction: Transaction
-    let onUpdateClassification: (Transaction.Flow, String?) -> Void
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(transaction.title)
-                    .font(AifiTheme.Font.captionStrong)
-                    .foregroundStyle(AifiTheme.Color.text)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.76)
-
-                Text(transaction.date.formatted(.dateTime.month().day().hour().minute()))
-                    .font(AifiTheme.Font.micro)
-                    .foregroundStyle(AifiTheme.Color.muted)
-            }
-
-            Spacer(minLength: 10)
-
-            VStack(alignment: .trailing, spacing: 6) {
-                Text(amountText)
-                    .font(AifiTheme.Font.captionStrong)
-                    .foregroundStyle(amountColor)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
-
-                Menu {
-                    TransactionCategoryMenu.menuItems(for: transaction.kind, onSelect: onUpdateClassification)
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(categoryText)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .bold))
-                    }
-                    .font(AifiTheme.Font.microStrong)
-                    .foregroundStyle(AifiTheme.Color.muted)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(AifiTheme.Color.background.opacity(0.58), in: Capsule())
-                }
-                .menuOrder(.fixed)
-                .accessibilityLabel("거래 분류")
-            }
-        }
-        .padding(.leading, 28)
-        .padding(.trailing, 2)
-        .padding(.vertical, 9)
-    }
-
-    private var amountText: String {
-        switch transaction.kind {
-        case .income:
-            return "\(transaction.amount.wonText) 입금"
-        case .expense:
-            return "\(transaction.amount.wonText) 출금"
-        }
-    }
-
-    private var amountColor: Color {
-        transaction.kind == .income ? AifiTheme.Color.purple : AifiTheme.Color.text
-    }
-
-    private var categoryText: String {
-        TransactionCategoryMenu.label(flow: transaction.flow, category: transaction.category)
-    }
-}
-
-private enum TransactionCategoryMenu {
-    static let dailyCategories = ["식사", "카페", "장보기", "편의점", "교통", "운동", "여가", "생활소비"]
-    static let variableCategories = ["경조사", "건강", "여행", "선물", "쇼핑", "공과금", "기타 변수"]
-
-    @MainActor
-    @ViewBuilder
-    static func menuItems(for kind: Transaction.Kind, onSelect: @escaping (Transaction.Flow, String?) -> Void) -> some View {
-        if kind == .income {
-            Section("생활비 입금") {
-                Button("생활비") { onSelect(.livingExpense, nil) }
-            }
-        }
-        Section("일상 생활비") {
-            ForEach(dailyCategories, id: \.self) { category in
-                Button(category) { onSelect(.daily, category) }
-            }
-        }
-        Section("변수 지출") {
-            ForEach(variableCategories, id: \.self) { category in
-                Button(category) { onSelect(.variable, category) }
-            }
-        }
-        Section("분리") {
-            Button("이체") { onSelect(.transfer, nil) }
-            Button("기타 입출금") { onSelect(.other, nil) }
-        }
-    }
-
-    static func label(flow: Transaction.Flow?, category: String?) -> String {
-        guard let flow else { return "미분류" }
-        return category ?? flow.title
-    }
-
-    static func iconAssetName(for category: String) -> String? {
-        switch category {
-        case "식사": return "category-burger"
-        case "카페": return "category-coffee"
-        case "장보기": return "category-basket"
-        case "편의점": return "category-shop"
-        case "교통": return "category-rocket"
-        case "쇼핑": return "category-credit-card"
-        case "공과금": return "category-dashboard"
-        case "여가": return "category-play"
-        case "건강": return "category-medicine"
-        case "운동": return "category-gym"
-        case "생활비": return "category-money-bag"
-        case "이체": return "category-usd-coin"
-        default: return "category-list"
-        }
     }
 }
 
@@ -1960,7 +1656,7 @@ private struct StatusToastView: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: AifiTheme.Space.sm) {
             ZStack {
                 Circle()
                     .fill(tint)
@@ -1978,9 +1674,9 @@ private struct StatusToastView: View {
                 .minimumScaleFactor(0.78)
         }
         .fixedSize(horizontal: true, vertical: false)
-        .padding(.leading, 6)
-        .padding(.trailing, 18)
-        .padding(.vertical, 6)
+        .padding(.leading, AifiTheme.Space.xs)
+        .padding(.trailing, AifiTheme.Space.lg)
+        .padding(.vertical, AifiTheme.Space.xs)
         .background(AifiTheme.Color.panel, in: Capsule())
         .overlay {
             Capsule()
@@ -1992,7 +1688,7 @@ private struct StatusToastView: View {
 
 private struct EmptyGraphState: View {
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: AifiTheme.Space.xs) {
             Image(systemName: "chart.xyaxis.line")
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(AifiTheme.Color.purple.opacity(0.82))
@@ -2002,9 +1698,9 @@ private struct EmptyGraphState: View {
                 .foregroundStyle(AifiTheme.Color.text)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AifiTheme.Color.panelSoft.opacity(0.42), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .background(AifiTheme.Color.panelSoft.opacity(0.42), in: RoundedRectangle(cornerRadius: AifiTheme.Radius.card, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
+            RoundedRectangle(cornerRadius: AifiTheme.Radius.card, style: .continuous)
                 .stroke(AifiTheme.Color.stroke)
         }
     }
@@ -2015,7 +1711,7 @@ private struct MetricPill: View {
     let value: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: AifiTheme.Space.xs) {
             Text(title)
                 .font(AifiTheme.Font.caption)
                 .foregroundStyle(AifiTheme.Color.muted)
@@ -2027,8 +1723,7 @@ private struct MetricPill: View {
                 .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(18)
-        .background(AifiTheme.Color.panel, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .cardSurface()
     }
 }
 
@@ -2038,7 +1733,7 @@ private struct FlowCard: View {
     let tint: Color
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: AifiTheme.Space.xs) {
             Text(title)
                 .font(AifiTheme.Font.caption)
                 .foregroundStyle(AifiTheme.Color.muted)
@@ -2050,8 +1745,8 @@ private struct FlowCard: View {
                 .minimumScaleFactor(0.62)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(18)
-        .background(AifiTheme.Color.panelSoft, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .padding(AifiTheme.Space.lg)
+        .background(AifiTheme.Color.panelSoft, in: RoundedRectangle(cornerRadius: AifiTheme.Radius.card, style: .continuous))
     }
 }
 
@@ -2062,7 +1757,7 @@ private struct GraphMetric: View {
     let tint: Color
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: AifiTheme.Space.xs) {
             Text(title)
                 .font(AifiTheme.Font.micro)
                 .foregroundStyle(AifiTheme.Color.muted)
@@ -2262,7 +1957,7 @@ private struct WeekCalendarStrip: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            LazyVGrid(columns: columns, spacing: 4) {
+            LazyVGrid(columns: columns, spacing: AifiTheme.Space.xxs) {
                 ForEach(days, id: \.self) { day in
                     Button {
                         selectedDay = day
@@ -2301,7 +1996,7 @@ private struct DayDot: View {
     let amount: Int
 
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: AifiTheme.Space.xxs) {
             Text(day, format: .dateTime.day())
                 .font(AifiTheme.Font.microStrong)
                 .foregroundStyle(dayColor)
@@ -2315,12 +2010,12 @@ private struct DayDot: View {
                 .opacity(amount == 0 ? 0 : 1)
         }
         .padding(.horizontal, 1)
-        .padding(.vertical, 5)
+        .padding(.vertical, AifiTheme.Space.xxs)
         .frame(maxWidth: .infinity)
         .frame(height: 48)
         .background(
             cellBackground,
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            in: RoundedRectangle(cornerRadius: AifiTheme.Radius.tile, style: .continuous)
         )
     }
 
@@ -2365,8 +2060,8 @@ private struct AifiCapsuleButtonStyle: ButtonStyle {
         configuration.label
             .font(AifiTheme.Font.captionStrong)
             .foregroundStyle(AifiTheme.Color.text.opacity(configuration.isPressed ? 0.62 : 1))
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.horizontal, AifiTheme.Space.md)
+            .padding(.vertical, AifiTheme.Space.sm)
             .background(AifiTheme.Color.purple.opacity(0.18), in: Capsule())
     }
 }
@@ -2389,7 +2084,7 @@ private struct AifiAmountChipStyle: ButtonStyle {
             .font(AifiTheme.Font.captionStrong)
             .foregroundStyle(AifiTheme.Color.text.opacity(configuration.isPressed ? 0.58 : 1))
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
+            .padding(.vertical, AifiTheme.Space.sm)
             .background(chipBackground, in: Capsule())
     }
 
@@ -2411,7 +2106,7 @@ private struct AifiActionButtonStyle: ButtonStyle {
             .font(AifiTheme.Font.label)
             .foregroundStyle(AifiTheme.Color.text)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 17)
+            .padding(.vertical, AifiTheme.Space.md)
             .background(background(isPressed: configuration.isPressed), in: Capsule())
     }
 
@@ -2519,8 +2214,27 @@ private enum AifiTheme {
         static let calendarAmount = wantedSans("WantedSans-Bold", size: 8)
     }
 
+    /// 간격은 이 값들만 쓴다 (4pt 단위).
+    /// 화면 좌우 20 · 섹션 사이 24 · 카드 안쪽 20 · 카드 제목→내용 16 · 카드 안 묶음 사이 16 · 묶음 안 8 · 라벨↔값 4
     enum Space {
-        static let section: CGFloat = 18
+        static let xxs: CGFloat = 4
+        static let xs: CGFloat = 8
+        static let sm: CGFloat = 12
+        static let md: CGFloat = 16
+        static let lg: CGFloat = 20
+        static let xl: CGFloat = 24
+        static let xxl: CGFloat = 32
+
+        static let gutter: CGFloat = 20
+        static let section: CGFloat = 24
+        static let card: CGFloat = 20
+    }
+
+    /// 모서리는 세 단계만: 작은 칩 8 · 카드 안의 타일 14 · 카드 24
+    enum Radius {
+        static let small: CGFloat = 8
+        static let tile: CGFloat = 14
+        static let card: CGFloat = 24
     }
 }
 
