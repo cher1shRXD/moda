@@ -403,25 +403,30 @@ export class SimulationService {
     return `bars ${todayBars.size}/${codes.length}, filled ${filled}, voided ${voided}`;
   }
 
-  // 오늘 공식 시가로 판다.
+  // 매수 다음 거래일 공식 시가로 판다. 서버가 꺼져 있었거나 일봉이 늦게 올라와 그날을 놓쳤어도
+  // 오늘 시가가 아니라 매수 바로 다음 거래일 일봉의 시가로 정산해서 보유 기간이 항상 하룻밤이 되게 한다.
   private async settleOpen(market: Market, date: string): Promise<string> {
     const open = this.store.trades({ market, status: "open" }).filter((trade) => trade.entryDate !== null && trade.entryDate < date);
     const codes = Array.from(new Set(open.map((trade) => trade.code)));
-    const todayBars = new Map<string, DailyBar>();
+    const recentBars = new Map<string, DailyBar[]>();
     await mapLimited(codes, 4, async (code) => {
-      const bar = (await dailyBars(market, code, 3)).find((item) => item.date === date);
-      if (bar) todayBars.set(code, bar);
+      const bars = (await dailyBars(market, code, 10)).filter((bar) => bar.date <= date);
+      recentBars.set(code, bars.sort((a, b) => a.date.localeCompare(b.date)));
     });
 
     let closed = 0;
+    let late = 0;
+    let aiClosed = false;
     for (const trade of open) {
-      const bar = todayBars.get(trade.code);
+      const bar = recentBars.get(trade.code)?.find((item) => item.date > trade.entryDate!);
       if (!bar || trade.entryPrice === null || bar.open <= 0) continue;
+      if (bar.date !== date) late += 1;
+      if (trade.strategy === AI_STRATEGY_IDS[market]) aiClosed = true;
       const costs = costModel({ market: trade.market, code: trade.code, name: trade.name, group: trade.group as UniverseItem["group"] });
       const grossReturn = bar.open / trade.entryPrice - 1;
       const netReturn = (bar.open * (1 - costs.sell)) / (trade.entryPrice * (1 + costs.buy)) - 1;
       this.store.updateTrade(trade.id, {
-        exit_date: date,
+        exit_date: bar.date,
         exit_price: bar.open,
         gross_return: grossReturn,
         net_return: netReturn,
@@ -431,7 +436,7 @@ export class SimulationService {
       closed += 1;
     }
     let reflection = "";
-    if (this.aiTrader?.enabled && open.some((trade) => trade.strategy === AI_STRATEGY_IDS[market] && todayBars.has(trade.code))) {
+    if (this.aiTrader?.enabled && aiClosed) {
       try {
         reflection = `, reflect ${await this.aiTrader.reflect(market, date)}`;
       } catch (error) {
@@ -439,7 +444,7 @@ export class SimulationService {
         reflection = `, reflect error`;
       }
     }
-    return `closed ${closed}/${open.length}${reflection}`;
+    return `closed ${closed}/${open.length}${late > 0 ? ` (late ${late})` : ""}${reflection}`;
   }
 
   private features(item: UniverseItem, quote: Quote, date: string): Features {
