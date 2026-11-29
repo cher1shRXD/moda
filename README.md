@@ -75,6 +75,7 @@ Core endpoints:
 - `POST /sync/bankapi`
 - `POST /notifications/spending/check`
 - `POST /notifications/spending/daily`
+- `POST /notifications/ai/daily` (AI 트레이더 국내 하루 손익 푸시. `{ "date": "YYYY-MM-DD", "force": true }`로 다시 보낼 수 있음. 평소엔 국내 종가 정산 뒤 자동 발송)
 
 Bank API polling is disabled by default. To enable the server-side 5-minute polling loop, fill in the `MODA_BANKAPI_*` values and set `MODA_BANKAPI_SYNC_ENABLED=true`.
 

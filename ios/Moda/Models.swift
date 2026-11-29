@@ -136,7 +136,7 @@ struct Portfolio: Codable, Equatable {
     var quoteError: Bool
 }
 
-/// 종가 매수 → 다음 거래일 시가 매도 가상 매매 성적. 실제 주문은 하지 않는다.
+/// 종가 매수 → 다음 거래일 매도 가상 매매 성적. AI는 익절·손절가와 매도 방식을 직접 정한다. 실제 주문은 하지 않는다.
 struct MarketSimulation: Codable, Equatable {
     struct Pick: Codable, Equatable, Identifiable {
         var id: String { code }
@@ -152,6 +152,35 @@ struct MarketSimulation: Codable, Equatable {
         var changeRate: Double
         var reason: String?
         var confidence: Double?
+        /// 매수가 대비 % (AI만)
+        var takeProfit: Double?
+        var stopLoss: Double?
+        /// "open" 다음날 시가 매도, "close" 장중 대응 후 종가 매도
+        var exitPlan: String?
+        /// take_profit, stop_loss, open, close, slot
+        var exitReason: String?
+    }
+
+    /// AI 하루 손익 (판 날 기준)
+    struct AiDay: Codable, Equatable, Identifiable {
+        struct Trade: Codable, Equatable, Identifiable {
+            var id: String { code + (exitReason ?? "") + String(netProfit ?? 0) }
+            var code: String
+            var name: String
+            var entryPrice: Double?
+            var exitPrice: Double?
+            var netReturn: Double?
+            var netProfit: Double?
+            var exitReason: String?
+        }
+
+        var id: String { date }
+        var date: String
+        var netProfit: Double
+        var netReturn: Double
+        var tradeCount: Int
+        var winCount: Int
+        var trades: [Trade]
     }
 
     struct StrategySummary: Codable, Equatable, Identifiable {
@@ -187,6 +216,7 @@ struct MarketSimulation: Codable, Equatable {
         var skipReason: String?
         var memoryVersion: Int
         var memory: String?
+        var daily: [AiDay]?
     }
 
     var strategies: [StrategySummary]

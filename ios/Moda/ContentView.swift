@@ -575,8 +575,13 @@ private struct StocksScreen: View {
                                 .staggeredEntrance(index: 3)
                         }
 
+                        if market == "KR", let days = simulation.ai?.first(where: { $0.market == "KR" })?.daily {
+                            AiProfitCalendarCard(days: days)
+                                .staggeredEntrance(index: 4)
+                        }
+
                         MarketSimulationCard(simulation: simulation, market: market)
-                            .staggeredEntrance(index: 4)
+                            .staggeredEntrance(index: 5)
                     }
                 }
             }
@@ -729,6 +734,199 @@ private func compactWon(_ amount: Double) -> String {
 
 private func shortStockName(_ name: String) -> String {
     name.replacingOccurrences(of: #"^(KODEX|TIGER|ACE|RISE|SOL|PLUS)\s*"#, with: "", options: .regularExpression)
+}
+
+private func exitReasonLabel(_ reason: String) -> String? {
+    switch reason {
+    case "take_profit": return "익절"
+    case "stop_loss": return "손절"
+    case "open": return "시가 매도"
+    case "close": return "종가 매도"
+    case "slot": return "다음 칸 매도"
+    default: return nil
+    }
+}
+
+private func trimmedPercent(_ value: Double) -> String {
+    let text = String(format: "%.2f", value)
+        .replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression)
+    return "\(text)%"
+}
+
+/// 국내 AI 트레이더의 하루하루 손익. 가계부 달력을 그대로 쓰고, 날을 누르면 그날 판 종목을 본다.
+private struct AiProfitCalendarCard: View {
+    let days: [MarketSimulation.AiDay]
+    @State private var month = Date()
+    @State private var selectedDay: Date?
+    @State private var sheetDay: MarketSimulation.AiDay?
+
+    private static let keyFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Asia/Seoul")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    private var byDate: [String: MarketSimulation.AiDay] {
+        Dictionary(days.map { ($0.date, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private var monthDays: [MarketSimulation.AiDay] {
+        let prefix = String(Self.keyFormatter.string(from: month).prefix(7))
+        return days.filter { $0.date.hasPrefix(prefix) }
+    }
+
+    var body: some View {
+        let monthProfit = monthDays.reduce(0) { $0 + $1.netProfit }
+        let wins = monthDays.filter { $0.netProfit > 0 }.count
+        let losses = monthDays.filter { $0.netProfit < 0 }.count
+
+        VStack(alignment: .leading, spacing: AifiTheme.Space.md) {
+            HStack(alignment: .center) {
+                Text("AI 손익 달력")
+                    .font(AifiTheme.Font.title)
+                    .foregroundStyle(AifiTheme.Color.text)
+                Spacer()
+                monthControl
+            }
+
+            if monthDays.isEmpty {
+                Text(days.isEmpty ? "첫 매도가 끝나면 여기에 하루 손익이 쌓여요." : "이 달에는 정리한 매매가 없어요.")
+                    .font(AifiTheme.Font.caption)
+                    .foregroundStyle(AifiTheme.Color.muted)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: AifiTheme.Space.sm) {
+                    Text(signedWonText(monthProfit))
+                        .font(AifiTheme.Font.title)
+                        .foregroundStyle(stockTint(monthProfit))
+                        .monospacedDigit()
+                    Text("수익 \(wins)일 · 손실 \(losses)일")
+                        .font(AifiTheme.Font.caption)
+                        .foregroundStyle(AifiTheme.Color.muted)
+                }
+            }
+
+            WeekCalendarStrip(
+                month: month,
+                selectedDay: $selectedDay,
+                dailyChange: { day in Int((byDate[Self.keyFormatter.string(from: day)]?.netProfit ?? 0).rounded()) },
+                amountColor: { amount in stockTint(Double(amount)) }
+            ) { day in
+                sheetDay = byDate[Self.keyFormatter.string(from: day)]
+            }
+        }
+        .cardSurface()
+        .sheet(item: $sheetDay) { day in
+            AiDaySheetView(day: day)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    private var monthControl: some View {
+        HStack(spacing: AifiTheme.Space.xxs) {
+            Button {
+                shiftMonth(-1)
+            } label: {
+                Image(systemName: "play.fill")
+                    .rotationEffect(.degrees(180))
+            }
+            .buttonStyle(AifiMiniButtonStyle())
+
+            Text(month.shortMonthTitle)
+                .font(AifiTheme.Font.captionStrong)
+                .foregroundStyle(AifiTheme.Color.text)
+                .frame(minWidth: 34)
+
+            Button {
+                shiftMonth(1)
+            } label: {
+                Image(systemName: "play.fill")
+            }
+            .buttonStyle(AifiMiniButtonStyle())
+        }
+    }
+
+    private func shiftMonth(_ value: Int) {
+        selectedDay = nil
+        month = Calendar.current.date(byAdding: .month, value: value, to: month) ?? month
+    }
+}
+
+private struct AiDaySheetView: View {
+    let day: MarketSimulation.AiDay
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: AifiTheme.Space.lg) {
+                VStack(alignment: .leading, spacing: AifiTheme.Space.xs) {
+                    Text(day.date)
+                        .font(AifiTheme.Font.captionStrong)
+                        .foregroundStyle(AifiTheme.Color.muted)
+                    Text("AI 트레이더 손익")
+                        .font(AifiTheme.Font.title)
+                        .foregroundStyle(AifiTheme.Color.text)
+                }
+
+                HStack(alignment: .firstTextBaseline, spacing: AifiTheme.Space.sm) {
+                    Text(signedWonText(day.netProfit))
+                        .font(AifiTheme.Font.sheetAmount)
+                        .foregroundStyle(stockTint(day.netProfit))
+                        .monospacedDigit()
+                    Text(signedPercent(day.netReturn * 100))
+                        .font(AifiTheme.Font.captionStrong)
+                        .foregroundStyle(stockTint(day.netReturn))
+                }
+
+                Text("\(day.tradeCount)종목 정리 · \(day.winCount)개 수익")
+                    .font(AifiTheme.Font.caption)
+                    .foregroundStyle(AifiTheme.Color.muted)
+
+                VStack(spacing: AifiTheme.Space.md) {
+                    ForEach(day.trades) { trade in
+                        HStack(alignment: .center, spacing: AifiTheme.Space.sm) {
+                            VStack(alignment: .leading, spacing: AifiTheme.Space.xxs) {
+                                Text(shortStockName(trade.name))
+                                    .font(AifiTheme.Font.captionStrong)
+                                    .foregroundStyle(AifiTheme.Color.text)
+                                    .lineLimit(1)
+                                Text(tradeDetail(trade))
+                                    .font(AifiTheme.Font.micro)
+                                    .foregroundStyle(AifiTheme.Color.muted)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                            }
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: AifiTheme.Space.xxs) {
+                                Text(signedWonText(trade.netProfit ?? 0))
+                                    .font(AifiTheme.Font.captionStrong)
+                                    .foregroundStyle(stockTint(trade.netProfit ?? 0))
+                                    .monospacedDigit()
+                                Text(signedPercent((trade.netReturn ?? 0) * 100))
+                                    .font(AifiTheme.Font.micro)
+                                    .foregroundStyle(AifiTheme.Color.muted)
+                            }
+                        }
+                    }
+                }
+                .padding(.top, AifiTheme.Space.sm)
+            }
+            .padding(.horizontal, AifiTheme.Space.gutter)
+            .padding(.top, AifiTheme.Space.xxl)
+            .padding(.bottom, AifiTheme.Space.lg)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AifiTheme.Color.background)
+        .preferredColorScheme(.dark)
+    }
+
+    private func tradeDetail(_ trade: MarketSimulation.AiDay.Trade) -> String {
+        let reason = trade.exitReason.flatMap(exitReasonLabel) ?? "매도"
+        guard let entry = trade.entryPrice, let exit = trade.exitPrice else { return reason }
+        return "\(reason) · \(Int(entry.rounded()).formatted()) → \(Int(exit.rounded()).formatted())"
+    }
 }
 
 /// 이름·값 한 줄 + 아래에 막대. 양수와 음수가 같은 눈금을 쓰고, 0 기준선 위치는 데이터 범위에 맞춘다.
@@ -1092,6 +1290,14 @@ private struct AiPickRow: View {
                     }
                 }
 
+                if let planText {
+                    Text(planText)
+                        .font(AifiTheme.Font.micro)
+                        .foregroundStyle(AifiTheme.Color.muted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+
                 // 확신도 막대
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
@@ -1113,6 +1319,20 @@ private struct AiPickRow: View {
                 .background(resultBackground, in: Capsule())
                 .frame(minWidth: 76, alignment: .trailing)
         }
+    }
+
+    private var planText: String? {
+        var parts: [String] = []
+        if let takeProfit = pick.takeProfit, let stopLoss = pick.stopLoss {
+            parts.append("익절 +\(trimmedPercent(takeProfit)) · 손절 -\(trimmedPercent(stopLoss))")
+        }
+        if let exitPlan = pick.exitPlan {
+            parts.append(exitPlan == "open" ? "시가 매도" : "장중 대응")
+        }
+        if let reason = pick.exitReason.flatMap(exitReasonLabel) {
+            parts.append("→ \(reason)")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var resultText: String {
@@ -1953,6 +2173,7 @@ private struct WeekCalendarStrip: View {
     let month: Date
     @Binding var selectedDay: Date?
     let dailyChange: (Date) -> Int
+    var amountColor: ((Int) -> Color)? = nil
     let onSelect: (Date) -> Void
 
     var body: some View {
@@ -1963,7 +2184,7 @@ private struct WeekCalendarStrip: View {
                         selectedDay = day
                         onSelect(day)
                     } label: {
-                        DayDot(day: day, amount: dailyChange(day))
+                        DayDot(day: day, amount: dailyChange(day), tint: amountColor)
                     }
                     .buttonStyle(CalendarDayButtonStyle())
                 }
@@ -1994,6 +2215,7 @@ private struct WeekCalendarStrip: View {
 private struct DayDot: View {
     let day: Date
     let amount: Int
+    var tint: ((Int) -> Color)? = nil
 
     var body: some View {
         VStack(spacing: AifiTheme.Space.xxs) {
@@ -2041,6 +2263,7 @@ private struct DayDot: View {
     }
 
     private var amountColor: Color {
+        if let tint { return tint(amount) }
         if amount > 0 { return AifiTheme.Color.purple }
         if amount < 0 { return AifiTheme.Color.text }
         return AifiTheme.Color.muted

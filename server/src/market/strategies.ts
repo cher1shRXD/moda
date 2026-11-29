@@ -19,7 +19,17 @@ export type Features = {
   confidence?: number;
   // 코인: 직전 칸에서 같은 코인을 들고 넘어왔으면 매수 비용을 다시 물리지 않는다
   carriedIn?: boolean;
+  // 평소 변동폭(%). 주식은 최근 20일 (고가-저가)/종가 평균, 코인은 최근 30칸 4시간 캔들 평균. AI가 익절·손절 폭을 정할 때 본다.
+  volatility?: number | null;
+  // AI가 정한 매도 계획. 매수가 대비 %.
+  takeProfit?: number;
+  stopLoss?: number;
+  // 주식만: "open"이면 다음 거래일 시가에 무조건 판다, "close"면 다음 거래일 장중 익절·손절로 대응하고 못 닿으면 종가에 판다.
+  exitPlan?: "open" | "close";
 };
+
+// 어떻게 팔았는지. take_profit/stop_loss는 AI가 정한 가격에 닿은 것, open/close는 시가·종가 매도, slot은 코인 다음 칸 시작.
+export type ExitReason = "take_profit" | "stop_loss" | "open" | "close" | "slot";
 
 export type Candidate = {
   item: UniverseItem;
@@ -99,10 +109,10 @@ const btcCalm = (btc: Features | undefined) =>
 export const strategies: Strategy[] = [
   {
     id: "ai_kr",
-    version: 1,
+    version: 2,
     market: "KR",
     label: "AI 트레이더",
-    description: "AI가 공개 연구 지식, 자기 교훈 메모, 매매일지를 보고 직접 최대 5개를 고른다. 매도 후 결과를 보고 교훈을 고쳐 쓴다.",
+    description: "AI가 공개 연구 지식, 자기 교훈 메모, 매매일지를 보고 종가에 최대 5개를 산다. 종목마다 익절·손절가와 매도 방식(다음날 시가 또는 장중 대응 후 종가)을 직접 정하고, 장중엔 1분마다 가격을 보고 판다. 하루가 끝나면 결과로 교훈을 고쳐 쓴다.",
     notional: 1_000_000,
     groups: ["kospi200", "etf", "surge"],
     pick: () => [],
@@ -198,10 +208,10 @@ export const strategies: Strategy[] = [
   },
   {
     id: "ai_us",
-    version: 1,
+    version: 2,
     market: "US",
     label: "AI 트레이더",
-    description: "AI가 나스닥100 중에서 직접 최대 5개를 고르고, 결과를 보고 교훈을 고쳐 쓴다.",
+    description: "AI가 나스닥100 중에서 종가에 최대 5개를 사고, 종목마다 익절·손절가와 매도 방식을 직접 정한다. 결과를 보고 교훈을 고쳐 쓴다.",
     notional: 1_000,
     groups: ["ndx100"],
     pick: () => [],
@@ -259,10 +269,10 @@ export const strategies: Strategy[] = [
   },
   {
     id: "ai_crypto",
-    version: 1,
+    version: 2,
     market: "CRYPTO",
     label: "AI 트레이더",
-    description: "AI가 업비트 상위 코인 중 4시간마다 최대 3개를 고르고, 하루 한 번 결과를 보고 교훈을 고쳐 쓴다.",
+    description: "AI가 업비트 상위 코인 중 4시간마다 최대 3개를 고르고 코인마다 익절·손절가를 정한다. 1분마다 가격을 보고 닿으면 바로 팔고, 아니면 다음 칸 시작에 판다. 하루 한 번 결과로 교훈을 고쳐 쓴다.",
     notional: 1_000_000,
     groups: ["crypto"],
     pick: () => [],

@@ -15,8 +15,9 @@ import {
   type Quote,
   type UniverseItem
 } from "./marketData.js";
-import { costModel, strategies, type Candidate, type Features, type Strategy } from "./strategies.js";
+import { costModel, strategies, type Candidate, type ExitReason, type Features, type Strategy } from "./strategies.js";
 import { AI_STRATEGY_IDS, type AiTrader } from "./aiTrader.js";
+import { aiDailyResults } from "./aiReport.js";
 
 // 종가 매수 → 다음 거래일 시가 매도 가상 매매.
 // 생활비 DB와 섞이지 않게 별도 sqlite 파일에 저장한다. 나중에 봇이 이 DB를 그대로 읽으면 된다.
@@ -44,7 +45,16 @@ export type SimTrade = {
   netReturn: number | null;
   netProfit: number | null;
   status: TradeStatus;
+  exitReason: ExitReason | null;
   features: Features;
+};
+
+export type DailyReporter = (market: Market, date: string) => Promise<string>;
+
+// 장중 1분마다 AI 보유 종목을 익절·손절가와 비교하는 시간 (현지 시각, 분 단위)
+const MONITOR_WINDOW: Record<"KR" | "US", { timeZone: string; from: number; to: number; openJob: string }> = {
+  KR: { timeZone: "Asia/Seoul", from: 9 * 60 + 10, to: 15 * 60 + 20, openJob: "kr_open" },
+  US: { timeZone: "America/New_York", from: 9 * 60 + 45, to: 15 * 60 + 55, openJob: "us_open" }
 };
 
 const ETF_UNIVERSE_SIZE = 30;
@@ -103,6 +113,10 @@ export class MarketStore {
         PRIMARY KEY (job, run_date)
       );
     `);
+    const columns = this.db.prepare("PRAGMA table_info(sim_trades)").all() as Array<{ name: string }>;
+    if (!columns.some((column) => column.name === "exit_reason")) {
+      this.db.exec("ALTER TABLE sim_trades ADD COLUMN exit_reason TEXT");
+    }
   }
 
   close(): void {
@@ -200,6 +214,19 @@ export class MarketStore {
       .run(...entries.map(([, value]) => value as string | number | null), new Date().toISOString(), id);
   }
 
+  // 아직 열려 있는 매매만 닫는다. 장중 감시와 정산 작업이 겹쳐도 두 번 닫히지 않는다.
+  closeTrade(trade: SimTrade, exitPrice: number, exitDate: string, reason: ExitReason, costs: { buy: number; sell: number }): boolean {
+    if (trade.entryPrice === null || exitPrice <= 0) return false;
+    const netReturn = (exitPrice * (1 - costs.sell)) / (trade.entryPrice * (1 + costs.buy)) - 1;
+    const result = this.db
+      .prepare(
+        `UPDATE sim_trades SET exit_date = ?, exit_price = ?, gross_return = ?, net_return = ?, net_profit = ?, exit_reason = ?,
+           status = 'closed', updated_at = ? WHERE id = ? AND status = 'open'`
+      )
+      .run(exitDate, exitPrice, exitPrice / trade.entryPrice - 1, netReturn, trade.notional * netReturn, reason, new Date().toISOString(), trade.id);
+    return Number(result.changes) > 0;
+  }
+
   jobRun(job: string, runDate: string): { status: string } | undefined {
     return this.db.prepare("SELECT status FROM job_runs WHERE job = ? AND run_date = ?").get(job, runDate) as { status: string } | undefined;
   }
@@ -220,9 +247,14 @@ export class SimulationService {
   readonly jobs: JobDefinition[];
 
   private aiTrader: AiTrader | undefined;
+  private reporter: DailyReporter | undefined;
 
   attachAi(aiTrader: AiTrader): void {
     this.aiTrader = aiTrader;
+  }
+
+  attachReporter(reporter: DailyReporter): void {
+    this.reporter = reporter;
   }
 
   constructor(private readonly store: MarketStore) {
@@ -245,6 +277,38 @@ export class SimulationService {
       if (minutes < 0 || minutes > JOB_WINDOW_MINUTES) continue;
       if (this.store.jobRun(job.id, local.date) || this.running.has(job.id)) continue;
       void this.runJob(job.id, local.date);
+    }
+    for (const market of ["KR", "US"] as const) {
+      const window = MONITOR_WINDOW[market];
+      const local = localParts(now, window.timeZone);
+      const minutes = local.hour * 60 + local.minute;
+      if (local.weekday === 0 || local.weekday === 6 || minutes < window.from || minutes > window.to) continue;
+      // 시가 정산이 끝난 뒤에만 장중 감시를 한다. 시가에 팔 종목을 장중 가격으로 팔면 안 된다.
+      if (this.store.jobRun(window.openJob, local.date)?.status !== "ok") continue;
+      const key = `monitor_${market}`;
+      if (this.running.has(key)) continue;
+      this.running.add(key);
+      void this.monitor(market, local.date)
+        .catch((error: unknown) => console.error(`[market] monitor ${market} failed`, error))
+        .finally(() => this.running.delete(key));
+    }
+  }
+
+  // AI가 장중 대응하기로 한 종목을 실시간 시세의 오늘 고가·저가와 비교한다.
+  // 1분 사이에 닿았다가 돌아와도 고가·저가에 남으니 놓치지 않는다. 익절·손절가에 걸어둔 주문이 체결된 것으로 본다.
+  private async monitor(market: "KR" | "US", date: string): Promise<void> {
+    const holding = this.store.trades({ market, strategy: AI_STRATEGY_IDS[market], status: "open" })
+      .filter((trade) => trade.entryDate !== null && trade.entryDate < date && exitTargets(trade));
+    if (holding.length === 0) return;
+    const quotes = await realtimeQuotes(market, Array.from(new Set(holding.map((trade) => trade.code))));
+    for (const trade of holding) {
+      const quote = quotes.get(trade.code);
+      if (!quote?.tradedAt || localDateOf(quote.tradedAt, market) !== date) continue;
+      const exit = exitIntraday(trade, exitTargets(trade)!, quote.high ?? quote.price, quote.low ?? quote.price);
+      if (exit) {
+        this.store.closeTrade(trade, exit.price, date, exit.reason, stockCosts(trade));
+        console.log(`[market] ${trade.name} ${exit.reason} @ ${exit.price}`);
+      }
     }
   }
 
@@ -332,7 +396,13 @@ export class SimulationService {
       const { decision, picked } = await this.aiTrader.decide(market, date, pool, this.marketContext(market, date, pool));
       for (const candidate of picked) {
         const pick = decision.picks.find((item) => item.code === candidate.item.code);
-        this.store.insertTrade(strategy, candidate, date, { reason: pick?.reason, confidence: pick?.confidence });
+        this.store.insertTrade(strategy, candidate, date, {
+          reason: pick?.reason,
+          confidence: pick?.confidence,
+          takeProfit: pick?.takeProfit,
+          stopLoss: pick?.stopLoss,
+          exitPlan: pick?.exitPlan
+        });
       }
       return `ai:${picked.length}`;
     } catch (error) {
@@ -372,17 +442,22 @@ export class SimulationService {
   }
 
   // 공식 종가로 매수가를 정한다. 후보 전체의 오늘 일봉도 저장한다.
+  // 장중 대응하던 AI 종목은 오늘 일봉으로 마무리한다(못 닿았으면 종가 매도). 끝나면 교훈을 고쳐 쓰고 하루 결과를 보고한다.
   private async fillClose(market: Market, date: string): Promise<string> {
     const pending = this.store.trades({ market, status: "pending" });
+    const holding = this.store.trades({ market, strategy: AI_STRATEGY_IDS[market], status: "open" })
+      .filter((trade) => trade.entryDate !== null && trade.entryDate < date && exitTargets(trade));
     const universe = market === "KR"
       ? [...await kospi200Members(), ...await topEtfs(ETF_UNIVERSE_SIZE)]
       : await nasdaq100Members();
-    const codes = Array.from(new Set([...universe.map((item) => item.code), ...pending.map((trade) => trade.code)]));
+    const codes = Array.from(new Set([...universe.map((item) => item.code), ...pending.map((trade) => trade.code), ...holding.map((trade) => trade.code)]));
+    const recentBars = new Map<string, DailyBar[]>();
 
     const todayBars = new Map<string, DailyBar>();
     await mapLimited(codes, 4, async (code) => {
       const bars = await dailyBars(market, code, 5);
       this.store.upsertBars(bars);
+      recentBars.set(code, bars.filter((bar) => bar.date <= date).sort((a, b) => a.date.localeCompare(b.date)));
       const today = bars.find((bar) => bar.date === date);
       if (today) todayBars.set(code, today);
     });
@@ -400,11 +475,40 @@ export class SimulationService {
         filled += 1;
       }
     }
-    return `bars ${todayBars.size}/${codes.length}, filled ${filled}, voided ${voided}`;
+
+    let dayClosed = 0;
+    for (const trade of holding) {
+      const bar = recentBars.get(trade.code)?.find((item) => item.date > trade.entryDate!);
+      if (!bar) continue;
+      const exit = exitWholeDay(trade, exitTargets(trade)!, bar);
+      if (this.store.closeTrade(trade, exit.price, bar.date, exit.reason, stockCosts(trade))) dayClosed += 1;
+    }
+
+    const aiClosedToday = this.store.trades({ market, strategy: AI_STRATEGY_IDS[market], status: "closed", limit: 50 })
+      .some((trade) => trade.exitDate === date);
+    let extra = "";
+    if (this.aiTrader?.enabled && aiClosedToday) {
+      try {
+        extra += `, reflect ${await this.aiTrader.reflect(market, date)}`;
+      } catch (error) {
+        console.error(`[market] ai reflect ${market} failed`, error);
+        extra += ", reflect error";
+      }
+    }
+    if (this.reporter) {
+      try {
+        extra += `, report ${await this.reporter(market, date)}`;
+      } catch (error) {
+        console.error(`[market] report ${market} failed`, error);
+        extra += ", report error";
+      }
+    }
+    return `bars ${todayBars.size}/${codes.length}, filled ${filled}, voided ${voided}, ai closed ${dayClosed}${extra}`;
   }
 
   // 매수 다음 거래일 공식 시가로 판다. 서버가 꺼져 있었거나 일봉이 늦게 올라와 그날을 놓쳤어도
-  // 오늘 시가가 아니라 매수 바로 다음 거래일 일봉의 시가로 정산해서 보유 기간이 항상 하룻밤이 되게 한다.
+  // 오늘 시가가 아니라 매수 바로 다음 거래일 일봉으로 정산해서 보유 기간이 하룻밤(+AI는 그다음 장중)을 넘지 않게 한다.
+  // AI 종목: 시가가 이미 익절·손절가를 넘었으면 시가에 팔고, 시가 매도 계획이면 시가에 팔고, 아니면 장중 감시로 넘긴다.
   private async settleOpen(market: Market, date: string): Promise<string> {
     const open = this.store.trades({ market, status: "open" }).filter((trade) => trade.entryDate !== null && trade.entryDate < date);
     const codes = Array.from(new Set(open.map((trade) => trade.code)));
@@ -416,35 +520,22 @@ export class SimulationService {
 
     let closed = 0;
     let late = 0;
-    let aiClosed = false;
+    let holding = 0;
     for (const trade of open) {
       const bar = recentBars.get(trade.code)?.find((item) => item.date > trade.entryDate!);
       if (!bar || trade.entryPrice === null || bar.open <= 0) continue;
       if (bar.date !== date) late += 1;
-      if (trade.strategy === AI_STRATEGY_IDS[market]) aiClosed = true;
-      const costs = costModel({ market: trade.market, code: trade.code, name: trade.name, group: trade.group as UniverseItem["group"] });
-      const grossReturn = bar.open / trade.entryPrice - 1;
-      const netReturn = (bar.open * (1 - costs.sell)) / (trade.entryPrice * (1 + costs.buy)) - 1;
-      this.store.updateTrade(trade.id, {
-        exit_date: bar.date,
-        exit_price: bar.open,
-        gross_return: grossReturn,
-        net_return: netReturn,
-        net_profit: trade.notional * netReturn,
-        status: "closed"
-      });
-      closed += 1;
-    }
-    let reflection = "";
-    if (this.aiTrader?.enabled && aiClosed) {
-      try {
-        reflection = `, reflect ${await this.aiTrader.reflect(market, date)}`;
-      } catch (error) {
-        console.error(`[market] ai reflect ${market} failed`, error);
-        reflection = `, reflect error`;
+      const targets = exitTargets(trade);
+      const exit = !targets
+        ? { price: bar.open, reason: "open" as const }
+        : bar.date === date ? exitAtOpen(trade, targets, bar.open) : exitWholeDay(trade, targets, bar);
+      if (!exit) {
+        holding += 1;
+        continue;
       }
+      if (this.store.closeTrade(trade, exit.price, bar.date, exit.reason, stockCosts(trade))) closed += 1;
     }
-    return `closed ${closed}/${open.length}${late > 0 ? ` (late ${late})` : ""}${reflection}`;
+    return `closed ${closed}/${open.length}${late > 0 ? ` (late ${late})` : ""}${holding > 0 ? `, ai holding ${holding}` : ""}`;
   }
 
   private features(item: UniverseItem, quote: Quote, date: string): Features {
@@ -460,7 +551,10 @@ export class SimulationService {
       rangePosition: range !== null && range > 0 && quote.low !== null ? (quote.price - quote.low) / range : null,
       volumeRatio: averageVolume && quote.volume !== null ? quote.volume / averageVolume : null,
       return5d: fiveAgo && lastClose ? (lastClose / fiveAgo - 1) * 100 : null,
-      tradingValue: quote.tradingValue
+      tradingValue: quote.tradingValue,
+      volatility: history.length >= 10
+        ? history.reduce((total, bar) => total + (bar.close > 0 ? (bar.high - bar.low) / bar.close : 0), 0) / history.length * 100
+        : null
     };
   }
 
@@ -522,7 +616,11 @@ export class SimulationService {
                 isInverse: trade.isInverse,
                 changeRate: trade.features.changeRate,
                 reason: trade.features.reason ?? null,
-                confidence: trade.features.confidence ?? null
+                confidence: trade.features.confidence ?? null,
+                takeProfit: trade.features.takeProfit ?? null,
+                stopLoss: trade.features.stopLoss ?? null,
+                exitPlan: trade.features.exitPlan ?? null,
+                exitReason: trade.exitReason
               })),
           latestPickCount: latestPicks.length,
           isAi: strategy.isAi === true,
@@ -539,7 +637,9 @@ export class SimulationService {
           marketView: decision?.market_view ?? null,
           skipReason: decision?.skip_reason ?? null,
           memoryVersion: memory?.version ?? 0,
-          memory: memory?.content ?? null
+          memory: memory?.content ?? null,
+          // 하루하루 AI 손익 (판 날 기준). 앱 달력에 그린다.
+          daily: aiDailyResults(this.store, market)
         };
       }),
       recentJobs: this.store.recentJobs(12)
@@ -597,6 +697,7 @@ function mapTrade(row: Record<string, unknown>): SimTrade {
     netReturn: (row.net_return as number | null) ?? null,
     netProfit: (row.net_profit as number | null) ?? null,
     status: row.status as TradeStatus,
+    exitReason: (row.exit_reason as ExitReason | null) ?? null,
     features: JSON.parse(String(row.features_json)) as Features
   };
 }
@@ -625,4 +726,47 @@ function localParts(date: Date, timeZone: string): { date: string; hour: number;
 
 function localDateOf(iso: string, market: Market): string {
   return localParts(new Date(iso), market === "KR" ? "Asia/Seoul" : "America/New_York").date;
+}
+
+type ExitTargets = { takeProfit: number; stopLoss: number; exitPlan: "open" | "close" };
+type Exit = { price: number; reason: ExitReason };
+
+// AI가 익절·손절가를 정한 매매만 값이 있다. 규칙 전략과 예전 AI 매매는 시가에 판다.
+export function exitTargets(trade: SimTrade): ExitTargets | null {
+  const { takeProfit, stopLoss, exitPlan } = trade.features;
+  if (typeof takeProfit !== "number" || typeof stopLoss !== "number" || trade.entryPrice === null) return null;
+  return { takeProfit, stopLoss, exitPlan: exitPlan ?? "close" };
+}
+
+export function exitLevels(trade: SimTrade, targets: ExitTargets): { takeProfitPrice: number; stopLossPrice: number } {
+  return {
+    takeProfitPrice: trade.entryPrice! * (1 + targets.takeProfit / 100),
+    stopLossPrice: trade.entryPrice! * (1 - targets.stopLoss / 100)
+  };
+}
+
+export function exitAtOpen(trade: SimTrade, targets: ExitTargets, open: number): Exit | null {
+  const { takeProfitPrice, stopLossPrice } = exitLevels(trade, targets);
+  if (open <= stopLossPrice) return { price: open, reason: "stop_loss" };
+  if (open >= takeProfitPrice) return { price: open, reason: "take_profit" };
+  if (targets.exitPlan === "open") return { price: open, reason: "open" };
+  return null;
+}
+
+// 고가와 저가가 둘 다 닿았으면 어느 쪽이 먼저인지 모르니 손절로 본다(낙관하지 않는다).
+export function exitIntraday(trade: SimTrade, targets: ExitTargets, high: number, low: number): Exit | null {
+  const { takeProfitPrice, stopLossPrice } = exitLevels(trade, targets);
+  if (low <= stopLossPrice) return { price: stopLossPrice, reason: "stop_loss" };
+  if (high >= takeProfitPrice) return { price: takeProfitPrice, reason: "take_profit" };
+  return null;
+}
+
+export function exitWholeDay(trade: SimTrade, targets: ExitTargets, bar: DailyBar): Exit {
+  return exitAtOpen(trade, targets, bar.open)
+    ?? exitIntraday(trade, targets, bar.high, bar.low)
+    ?? { price: bar.close, reason: "close" };
+}
+
+function stockCosts(trade: SimTrade): { buy: number; sell: number } {
+  return costModel({ market: trade.market, code: trade.code, name: trade.name, group: trade.group as UniverseItem["group"] });
 }

@@ -3,7 +3,7 @@ import { ModaDatabase } from "./database.js";
 import { buildApp } from "./app.js";
 import { BankApiSyncService } from "./bankApiSync.js";
 import { ApnsClient } from "./apns.js";
-import { BudgetNotificationService, type TestBudgetChangedScenario } from "./budgetNotification.js";
+import { BudgetNotificationService, kstDateKey, type TestBudgetChangedScenario } from "./budgetNotification.js";
 import { DailyBudgetScheduler } from "./dailyBudgetScheduler.js";
 import { CodexCategorizationService } from "./codexCategorization.js";
 import { CodexCategorizationScheduler } from "./codexCategorizationScheduler.js";
@@ -11,6 +11,7 @@ import { PortfolioBriefingScheduler, PortfolioService } from "./portfolio.js";
 import { MarketScheduler, MarketStore, SimulationService } from "./market/simulation.js";
 import { AiTrader } from "./market/aiTrader.js";
 import { CryptoSimulation } from "./market/crypto.js";
+import { AiDailyReporter } from "./market/aiReport.js";
 
 const config = loadConfig();
 const database = new ModaDatabase(config.databasePath, { ownerName: config.ownerName, depositKeyword: config.budgetDepositKeyword });
@@ -37,6 +38,8 @@ const aiTrader = new AiTrader(marketStore, {
   reasoningEffort: config.aiReasoningEffort
 });
 simulation.attachAi(aiTrader);
+const aiReporter = new AiDailyReporter(marketStore, database, apnsClient);
+simulation.attachReporter((market, date) => aiReporter.send(market, date));
 const crypto = new CryptoSimulation(marketStore, aiTrader);
 let cryptoTimer: NodeJS.Timeout | undefined;
 const marketScheduler = new MarketScheduler(simulation);
@@ -69,6 +72,12 @@ app.post("/notifications/spending/check", async () => spendingNotification.check
 app.post("/notifications/spending/daily", async () => spendingNotification.sendDailySummary());
 app.post("/notifications/budget/check", async () => spendingNotification.checkAndNotify());
 app.post("/notifications/budget/daily", async () => spendingNotification.sendDailySummary());
+// AI 트레이더(국내) 하루 손익 보고. 국내 종가 정산(kr_close) 뒤에 자동으로 나간다.
+app.post("/notifications/ai/daily", async (request) => {
+  const body = request.body as { date?: unknown; force?: unknown } | undefined;
+  const date = typeof body?.date === "string" ? body.date : kstDateKey(new Date());
+  return { detail: await aiReporter.send("KR", date, { force: body?.force === true }) };
+});
 app.post("/notifications/portfolio/daily", async (request) => {
   const body = request.body as { force?: unknown } | undefined;
   return portfolio.sendDailyBriefing({ force: body?.force === true });

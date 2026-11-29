@@ -1,10 +1,12 @@
 import type { Quote, UniverseItem } from "./marketData.js";
 import { costModel, strategies, type Candidate } from "./strategies.js";
 import type { AiTrader } from "./aiTrader.js";
-import type { MarketStore } from "./simulation.js";
+import { AI_STRATEGY_IDS } from "./aiTrader.js";
+import { exitLevels, exitTargets, type MarketStore } from "./simulation.js";
 
 // 업비트 원화마켓 4시간 가상 매매.
 // 4시간 캔들이 시작할 때(01·05·09·13·17·21시 KST) 직전 포지션을 그 캔들 시가로 팔고, 새로 골라 같은 시가에 산다.
+// AI가 고른 코인은 칸 중간에도 1분마다 가격을 보고 AI가 정한 익절·손절가에 닿으면 바로 판다.
 
 const UPBIT = "https://api.upbit.com/v1";
 const UNIVERSE_SIZE = 30;
@@ -85,15 +87,46 @@ export class CryptoSimulation {
     this.aiTrader = aiTrader;
   }
 
-  // 1분마다 불린다. 칸이 바뀐 뒤 30분 안에 아직 안 돌았으면 한 번 돈다.
+  // 1분마다 불린다. 칸이 바뀐 뒤 30분 안에 아직 안 돌았으면 한 번 돈다. 그 밖에는 AI 보유 코인의 익절·손절을 본다.
   async tick(now: Date = new Date()): Promise<void> {
+    if (this.running) return;
     const slot = currentSlot(now);
-    if (slot.minutesIn < 1 || slot.minutesIn > 30 || this.running) return;
-    if (this.store.jobRun("crypto_cycle", slot.key)) return;
-    await this.runCycle(slot.key);
+    if (slot.minutesIn >= 1 && slot.minutesIn <= 30 && !this.store.jobRun("crypto_cycle", slot.key)) {
+      await this.runCycle(slot.key);
+      return;
+    }
+    this.running = true;
+    try {
+      await this.monitor(now);
+    } catch (error) {
+      console.error("[crypto] monitor failed", error instanceof Error ? error.message : error);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  // 현재가가 익절가 이상이거나 손절가 이하이면 그 가격에 판다. 매도 시각은 분 단위 키로 남긴다.
+  private async monitor(now: Date): Promise<void> {
+    const holding = this.store.trades({ market: "CRYPTO", strategy: AI_STRATEGY_IDS.CRYPTO, status: "open" }).filter((trade) => exitTargets(trade));
+    if (holding.length === 0) return;
+    const codes = Array.from(new Set(holding.map((trade) => trade.code)));
+    const tickers = new Map((await upbit<UpbitTicker[]>(`/ticker?markets=${codes.join(",")}`)).map((ticker) => [ticker.market, ticker]));
+    const kst = new Date(now.getTime() + KST_OFFSET_MS).toISOString();
+    const minuteKey = `${kst.slice(0, 10)} ${kst.slice(11, 16)}`;
+    for (const trade of holding) {
+      const price = tickers.get(trade.code)?.trade_price;
+      if (!price) continue;
+      const { takeProfitPrice, stopLossPrice } = exitLevels(trade, exitTargets(trade)!);
+      const reason = price <= stopLossPrice ? "stop_loss" : price >= takeProfitPrice ? "take_profit" : null;
+      if (!reason) continue;
+      const costs = costModel({ market: "CRYPTO", code: trade.code, name: trade.name, group: "crypto" });
+      this.store.closeTrade(trade, price, minuteKey, reason, { buy: trade.features.carriedIn ? 0 : costs.buy, sell: costs.sell });
+      console.log(`[crypto] ${trade.name} ${reason} @ ${price}`);
+    }
   }
 
   async runCycle(slotKey: string = currentSlot().key): Promise<{ status: string; detail: string }> {
+    if (this.running) return { status: "busy", detail: "another crypto job is running" };
     this.running = true;
     try {
       const detail = await this.cycle(slotKey);
@@ -208,7 +241,8 @@ export class CryptoSimulation {
           volumeRatio: averageVolume > 0 ? last.candle_acc_trade_volume / averageVolume : null,
           // 코인에서는 return5d 칸에 24시간 수익률을 넣는다
           return5d: dayAgo ? (last.trade_price / dayAgo.trade_price - 1) * 100 : null,
-          tradingValue: ticker.acc_trade_price_24h
+          tradingValue: ticker.acc_trade_price_24h,
+          volatility: rows.slice(-30).reduce((total, candle) => total + (candle.opening_price > 0 ? (candle.high_price - candle.low_price) / candle.opening_price : 0), 0) / 30 * 100
         }
       });
     }
@@ -237,7 +271,7 @@ export class CryptoSimulation {
         const { decision, picked: aiPicks } = await this.aiTrader.decide("CRYPTO", slotKey, candidates, this.context(candidates, slotKey));
         picksByStrategy.set("ai_crypto", aiPicks.map((candidate) => {
           const pick = decision.picks.find((item) => item.code === candidate.item.code);
-          return { candidate, extra: { reason: pick?.reason, confidence: pick?.confidence } };
+          return { candidate, extra: { reason: pick?.reason, confidence: pick?.confidence, takeProfit: pick?.takeProfit, stopLoss: pick?.stopLoss } };
         }));
         picked.push(`ai:${aiPicks.length}`);
       } catch (error) {
@@ -261,16 +295,7 @@ export class CryptoSimulation {
       const costs = costModel({ market: "CRYPTO", code: trade.code, name: trade.name, group: "crypto" });
       const buyCost = trade.features.carriedIn ? 0 : costs.buy;
       const sellCost = keep ? 0 : costs.sell;
-      const netReturn = (exit * (1 - sellCost)) / (trade.entryPrice * (1 + buyCost)) - 1;
-      this.store.updateTrade(trade.id, {
-        exit_date: slotKey,
-        exit_price: exit,
-        gross_return: exit / trade.entryPrice - 1,
-        net_return: netReturn,
-        net_profit: trade.notional * netReturn,
-        status: "closed"
-      });
-      closed += 1;
+      if (this.store.closeTrade(trade, exit, slotKey, "slot", { buy: buyCost, sell: sellCost })) closed += 1;
     }
 
     // 5) 새로 고른 것을 이번 칸 시가에 산다.
