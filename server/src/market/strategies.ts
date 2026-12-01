@@ -26,6 +26,8 @@ export type Features = {
   stopLoss?: number;
   // 주식만: "open"이면 다음 거래일 시가에 무조건 판다, "close"면 다음 거래일 장중 익절·손절로 대응하고 못 닿으면 종가에 판다.
   exitPlan?: "open" | "close";
+  // 매수 전 웹 리서치에서 이 종목에 나온 호재·악재 한 줄 (AI만)
+  news?: string;
 };
 
 // 어떻게 팔았는지. take_profit/stop_loss는 AI가 정한 가격에 닿은 것, open/close는 시가·종가 매도, slot은 코인 다음 칸 시작.

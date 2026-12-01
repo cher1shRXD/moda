@@ -267,11 +267,27 @@ export class CryptoSimulation {
           console.error("[crypto] reflect failed", error);
         }
       }
+      // 사기 전에 웹에서 코인별 호재·악재(상장·상폐·해킹·언락·규제)와 이번 4시간의 거시 일정을 찾는다. 실패해도 판단은 한다.
+      try {
+        picked.push(`research:${await this.aiTrader.research("CRYPTO", slotKey, candidates, this.context(candidates, slotKey))}`);
+      } catch (error) {
+        picked.push("research:error");
+        console.error("[crypto] research failed", error instanceof Error ? error.message.slice(0, 300) : error);
+      }
       try {
         const { decision, picked: aiPicks } = await this.aiTrader.decide("CRYPTO", slotKey, candidates, this.context(candidates, slotKey));
         picksByStrategy.set("ai_crypto", aiPicks.map((candidate) => {
           const pick = decision.picks.find((item) => item.code === candidate.item.code);
-          return { candidate, extra: { reason: pick?.reason, confidence: pick?.confidence, takeProfit: pick?.takeProfit, stopLoss: pick?.stopLoss } };
+          return {
+            candidate,
+            extra: {
+              reason: pick?.reason,
+              confidence: pick?.confidence,
+              takeProfit: pick?.takeProfit,
+              stopLoss: pick?.stopLoss,
+              news: this.aiTrader!.newsFor("CRYPTO", slotKey, candidate.item.code)
+            }
+          };
         }));
         picked.push(`ai:${aiPicks.length}`);
       } catch (error) {

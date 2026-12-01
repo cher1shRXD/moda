@@ -259,9 +259,11 @@ export class SimulationService {
 
   constructor(private readonly store: MarketStore) {
     this.jobs = [
+      { id: "kr_research", market: "KR", timeZone: "Asia/Seoul", hour: 14, minute: 40, run: (date) => this.research("KR", date) },
       { id: "kr_open", market: "KR", timeZone: "Asia/Seoul", hour: 9, minute: 10, run: (date) => this.settleOpen("KR", date) },
       { id: "kr_pre_close", market: "KR", timeZone: "Asia/Seoul", hour: 15, minute: 15, run: (date) => this.preClose("KR", date) },
       { id: "kr_close", market: "KR", timeZone: "Asia/Seoul", hour: 15, minute: 45, run: (date) => this.fillClose("KR", date) },
+      { id: "us_research", market: "US", timeZone: "America/New_York", hour: 15, minute: 10, run: (date) => this.research("US", date) },
       { id: "us_open", market: "US", timeZone: "America/New_York", hour: 9, minute: 45, run: (date) => this.settleOpen("US", date) },
       { id: "us_pre_close", market: "US", timeZone: "America/New_York", hour: 15, minute: 45, run: (date) => this.preClose("US", date) },
       { id: "us_close", market: "US", timeZone: "America/New_York", hour: 16, minute: 20, run: (date) => this.fillClose("US", date) }
@@ -354,7 +356,18 @@ export class SimulationService {
     return { items: [...k200, ...etfs], surge };
   }
 
-  private async preClose(market: Market, date: string): Promise<string> {
+  // 판단 35분 전에 AI가 웹에서 후보들의 호재·악재와 시장 일정을 찾아 둔다. 판단(pre_close)이 이미 끝났으면 건너뛴다.
+  private async research(market: Market, date: string): Promise<string> {
+    if (!this.aiTrader?.enabled) return "ai off";
+    if (this.store.jobRun(`${market.toLowerCase()}_pre_close`, date)) return "skipped: already decided";
+    const strategy = strategies.find((item) => item.id === AI_STRATEGY_IDS[market]);
+    const { tradedToday, closedReason } = await this.liveCandidates(market, date);
+    if (closedReason || !strategy) return closedReason ?? "no ai strategy";
+    const pool = tradedToday.filter((candidate) => strategy.groups.includes(candidate.item.group));
+    return await this.aiTrader.research(market, date, pool, this.marketContext(market, date, pool));
+  }
+
+  private async liveCandidates(market: Market, date: string): Promise<{ tradedToday: Candidate[]; closedReason: string | null }> {
     const { items, surge } = await this.universe(market);
     const quotes = await realtimeQuotes(market, items.map((item) => item.code));
     // 급등주는 순위 목록에 고가·저가가 없어서 실시간 시세로 다시 받는다.
@@ -372,9 +385,15 @@ export class SimulationService {
 
     // 휴장일이면 시세 시각이 오늘이 아니다.
     const tradedToday = candidates.filter((candidate) => candidate.quote.tradedAt && localDateOf(candidate.quote.tradedAt, market) === date);
-    if (tradedToday.length < candidates.length / 2) {
-      return `market closed (${tradedToday.length}/${candidates.length} traded today)`;
-    }
+    const closedReason = tradedToday.length < candidates.length / 2
+      ? `market closed (${tradedToday.length}/${candidates.length} traded today)`
+      : null;
+    return { tradedToday, closedReason };
+  }
+
+  private async preClose(market: Market, date: string): Promise<string> {
+    const { tradedToday, closedReason } = await this.liveCandidates(market, date);
+    if (closedReason) return closedReason;
 
     this.store.saveSnapshot(date, "pre_close", tradedToday);
     const picked: string[] = [];
@@ -401,7 +420,8 @@ export class SimulationService {
           confidence: pick?.confidence,
           takeProfit: pick?.takeProfit,
           stopLoss: pick?.stopLoss,
-          exitPlan: pick?.exitPlan
+          exitPlan: pick?.exitPlan,
+          news: pick ? this.aiTrader!.newsFor(market, date, pick.code) : undefined
         });
       }
       return `ai:${picked.length}`;

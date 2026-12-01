@@ -588,8 +588,10 @@ private struct StocksScreen: View {
             .padding(.horizontal, AifiTheme.Space.gutter)
             .padding(.top, AifiTheme.Space.md)
             .padding(.bottom, AifiTheme.Space.xxl)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // 내용 폭을 화면 폭에 고정해서 가로로 밀리거나 튕기지 않게 한다.
+            .containerRelativeFrame(.horizontal, alignment: .leading)
         }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
 }
 
@@ -629,8 +631,10 @@ private struct CryptoScreen: View {
             .padding(.horizontal, AifiTheme.Space.gutter)
             .padding(.top, AifiTheme.Space.md)
             .padding(.bottom, AifiTheme.Space.xxl)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // 내용 폭을 화면 폭에 고정해서 가로로 밀리거나 튕기지 않게 한다.
+            .containerRelativeFrame(.horizontal, alignment: .leading)
         }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
 }
 
